@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Winter Ecos</title>
+<style>
+  body { margin:0; min-height:100vh; display:grid; place-items:center;
+         background:#0f1420; color:#e6edf6; font-family:system-ui, sans-serif; }
+  .card { width:min(340px, 90vw); text-align:center; }
+  h1 { font-weight:600; letter-spacing:.5px; }
+  input { width:100%; box-sizing:border-box; font-size:2rem; text-align:center;
+          letter-spacing:.6rem; padding:.6rem; border-radius:12px; border:1px solid #2c3a52;
+          background:#182033; color:inherit; }
+  button { width:100%; margin-top:1rem; padding:1rem; font-size:1.1rem; border:0;
+           border-radius:12px; background:#4c8dff; color:white; cursor:pointer; }
+  button.secondary { background:#2c3a52; }
+  #status { margin-top:1rem; min-height:1.5em; color:#9fb0c8; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Winter Ecos</h1>
+  <div id="login">
+    <input id="pin" inputmode="numeric" maxlength="4" placeholder="PIN" autocomplete="off">
+    <button id="connect">Escuchar</button>
+  </div>
+  <div id="player" class="hidden">
+    <button id="toggle">Pausar</button>
+  </div>
+  <p id="status"></p>
+</div>
+
+<script>
+const LEAD = 0.08;       // colchón inicial (s) para absorber variaciones de la red
+const MAX_AHEAD = 0.5;   // si vamos más adelantados que esto, se descarta el paquete
+
+const $ = (id) => document.getElementById(id);
+let ctx, gain, ws, config, playhead = 0, paused = false, hostState = "live";
+
+// Si llegó por el QR, el PIN viene en la URL: solo falta tocar "Escuchar".
+$("pin").value = new URLSearchParams(location.search).get("pin") ?? "";
+
+function showStatus() {
+  if (paused) $("status").textContent = "En pausa";
+  else if (hostState === "paused") $("status").textContent = "El anfitrión pausó la transmisión";
+  else $("status").textContent = "En vivo";
+}
+
+$("connect").onclick = () => {
+  const pin = $("pin").value.trim();
+  if (!/^\d{4}$/.test(pin)) { $("status").textContent = "El PIN tiene 4 dígitos."; return; }
+
+  // El AudioContext debe crearse dentro de un gesto del usuario (política de autoplay).
+  ctx ??= new AudioContext({ sampleRate: 48000 });
+  ctx.resume();
+  gain ??= ctx.createGain();
+  gain.connect(ctx.destination);
+
+  ws = new WebSocket(`ws://${location.host}/ws?pin=${pin}`);
+  ws.binaryType = "arraybuffer";
+  $("status").textContent = "Conectando…";
+
+  ws.onmessage = (e) => {
+    if (typeof e.data === "string") {          // mensajes de control (JSON)
+      const msg = JSON.parse(e.data);
+      if (msg.sampleRate) {                    // primer mensaje: configuración
+        config = msg;
+        $("login").classList.add("hidden");
+        $("player").classList.remove("hidden");
+      }
+      if (msg.state) hostState = msg.state;
+      showStatus();
+      return;
+    }
+    if (!paused) schedule(new Int16Array(e.data));
+  };
+
+  ws.onclose = (e) => {
+    $("status").textContent = e.reason || "Desconectado.";   // el servidor envía el motivo
+    $("login").classList.remove("hidden");
+    $("player").classList.add("hidden");
+  };
+};
+
+$("toggle").onclick = () => {
+  paused = !paused;
+  gain.gain.value = paused ? 0 : 1;
+  playhead = 0;   // al reanudar, vuelve a sincronizar con el presente
+  $("toggle").textContent = paused ? "Reanudar" : "Pausar";
+  showStatus();
+};
+
+function schedule(pcm) {
+  const { channels, sampleRate } = config;
+  const frames = pcm.length / channels;
+  const buffer = ctx.createBuffer(channels, frames, sampleRate);
+
+  // Des-intercalar: [L0 R0 L1 R1 ...] -> canal L y canal R, de int16 a float [-1, 1].
+  for (let c = 0; c < channels; c++) {
+    const out = buffer.getChannelData(c);
+    for (let i = 0; i < frames; i++) out[i] = pcm[i * channels + c] / 32768;
+  }
+
+  const now = ctx.currentTime;
+  if (playhead < now) playhead = now + LEAD;   // nos quedamos sin audio: re-colchón
+  if (playhead > now + MAX_AHEAD) return;      // acumulamos retraso: descartar
+
+  const src = ctx.createBufferSource();
+  src.buffer = buffer;
+  src.connect(gain);
+  src.start(playhead);
+  playhead += buffer.duration;
+}
+</script>
+</body>
+</html>

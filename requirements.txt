@@ -1,0 +1,6 @@
+fastapi
+uvicorn
+websockets
+numpy
+soundcard
+qrcode
