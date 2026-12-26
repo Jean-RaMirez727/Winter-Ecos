@@ -1,4 +1,4 @@
-r"""Winter Ecos v0.8 — transmite el audio de la PC a navegadores de la red local.
+r"""Winter Ecos 1.0 — transmite el audio de la PC a navegadores de la red local.
 
 Canales de cada oyente:
     WebSocket /ws       -> control: autenticación, estado, visualizador, modo elegido.
@@ -49,11 +49,24 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 try:                        # nombres de adaptadores ("Wi-Fi", "VirtualBox…"); opcional
-    import psutil  # type: ignore
+    import psutil
 except ImportError:         # pragma: no cover
     psutil = None
 
 log = logging.getLogger("ecos")
+
+APP_VERSION = "1.0.0"
+# Empaquetado con PyInstaller, los archivos de datos viven en sys._MEIPASS, no junto a server.py.
+FROZEN = getattr(sys, "frozen", False)
+BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+# Un .exe sin ventana tiene stdout/stderr en None: cualquier print o librería que escriba ahí
+# rompería el programa. Se anota si había consola y se redirigen a "ningún lugar".
+HAS_CONSOLE = sys.stderr is not None
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+INSTANCE_MUTEX = "WinterEcos.Instance"     # el instalador usa el mismo nombre (AppMutex)
 
 # ---------------------------------------------------------------- configuración
 SAMPLE_RATE = 48_000
@@ -65,7 +78,7 @@ MAX_LISTENERS = 10
 DEFAULT_PORT = 8000
 PORT_ATTEMPTS = 20          # si el puerto está ocupado, se prueban los siguientes
 PORT = DEFAULT_PORT         # puerto real en uso (se fija al arrancar)
-STATIC = Path(__file__).parent / "static"
+STATIC = BASE_DIR / "static"
 LOCALHOST = {"127.0.0.1", "::1"}
 LOCAL_NAMES = {"localhost", "127.0.0.1", "::1"}
 
@@ -285,7 +298,7 @@ def setup_logging() -> Path:
     fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S")
     handlers: list[logging.Handler] = [
         RotatingFileHandler(path, maxBytes=1_000_000, backupCount=3, encoding="utf-8")]
-    if sys.stderr is not None:
+    if HAS_CONSOLE:
         handlers.append(logging.StreamHandler(sys.stderr))
     for handler in handlers:
         handler.setFormatter(fmt)
@@ -293,6 +306,52 @@ def setup_logging() -> Path:
     logging.basicConfig(level=logging.INFO, handlers=handlers, force=True)
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)   # sin una línea por petición
     return path
+
+
+# ---------------------------------------------------------------- arranque del .exe
+def show_error(message: str) -> None:
+    """Sin consola, un error solo en el registro es invisible: se muestra también en una ventana."""
+    log.error(message)
+    if sys.platform == "win32" and not HAS_CONSOLE:
+        import ctypes
+        with suppress(OSError, AttributeError):
+            ctypes.windll.user32.MessageBoxW(None, message, "Winter Ecos", 0x10)   # 0x10 = ícono de error
+
+
+def fatal(message: str) -> None:
+    show_error(message)
+    raise SystemExit(1)
+
+
+_instance_mutex = None
+
+
+def acquire_single_instance() -> bool:
+    """Evita dos copias abiertas a la vez (dos doble clic). Devuelve False si ya hay una.
+    Se usa un mutex con nombre de Windows: el sistema lo libera solo si el programa se cierra
+    o falla, así que nunca queda "trabado" como podría pasar con un archivo de bloqueo."""
+    global _instance_mutex
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    _instance_mutex = kernel32.CreateMutexW(None, False, INSTANCE_MUTEX)
+    return ctypes.get_last_error() != 183                          # 183 = ERROR_ALREADY_EXISTS
+
+
+def instance_file() -> Path:
+    return log_dir() / "instance.json"
+
+
+def open_running_panel() -> None:
+    """Segunda apertura: en lugar de otro servidor, se abre el panel del que ya funciona."""
+    try:
+        port = int(json.loads(instance_file().read_text(encoding="utf-8"))["port"])
+        webbrowser.open(f"http://localhost:{port}/admin")
+        log.info("Winter Ecos ya estaba abierto: se abrió su panel (puerto %d)", port)
+    except (OSError, ValueError, KeyError, TypeError):
+        show_error("Winter Ecos ya se está ejecutando.\nBúscalo en el navegador o ciérralo desde su panel.")
 
 
 # ---------------------------------------------------------------- prioridad (Windows)
@@ -413,7 +472,7 @@ def _scan_ip_candidates() -> list[dict]:
     else:
         with suppress(OSError):
             for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-                found.setdefault(info[4][0], "Adaptador")  # type: ignore
+                found.setdefault(info[4][0], "Adaptador")
     route = default_route_ip()
     if route:
         found.setdefault(route, "Adaptador")
@@ -446,7 +505,8 @@ def bind_socket(start: int) -> socket.socket:
         except OSError:
             sock.close()
             log.warning("Puerto %s ocupado, probando el siguiente", port)
-    raise SystemExit(f"No hay puertos libres entre {start} y {start + PORT_ATTEMPTS - 1}.")
+    fatal(f"No hay puertos libres entre {start} y {start + PORT_ATTEMPTS - 1}.\n"
+          "Cierra otros programas o cambia el puerto en config.toml.")
 
 
 # ---------------------------------------------------------------- visualizador
@@ -650,7 +710,7 @@ class Broadcaster:
         candidates = ip_candidates() if candidates is None else candidates
         ips = [c["ip"] for c in candidates]
         if self.host_ip in ips:
-            return self.host_ip  # type: ignore
+            return self.host_ip
         return ips[0] if ips else "127.0.0.1"   # si la IP elegida desapareció, se vuelve a la mejor
 
 
@@ -1085,11 +1145,15 @@ def main() -> None:
     parser.add_argument("--port", type=int, help="puerto inicial (sobrescribe config.toml)")
     parser.add_argument("--max-listeners", type=int, help="máximo de oyentes (1 a 50)")
     parser.add_argument("--config", type=Path, help="ruta de un config.toml alternativo")
+    parser.add_argument("--version", action="version", version=f"Winter Ecos {APP_VERSION}")
     args = parser.parse_args()
 
     log_path = setup_logging()
+    if not acquire_single_instance():
+        open_running_panel()
+        return
     CONFIG_PATH = args.config or log_dir() / "config.toml"
-    settings = load_settings(CONFIG_PATH)  # type: ignore
+    settings = load_settings(CONFIG_PATH)
     if args.port is not None:
         settings.port = args.port
     if args.max_listeners is not None:
@@ -1102,8 +1166,7 @@ def main() -> None:
     apply_settings(settings)
     for page in ("listen.html", "admin.html", "assets/theme.css"):
         if not (STATIC / page).is_file():
-            log.error("Falta %s", STATIC / page)
-            raise SystemExit(f"Falta {STATIC / page}. Revisa la carpeta static/.")
+            fatal(f"Falta el archivo {STATIC / page}.\nReinstala Winter Ecos.")
 
     boost_process_priority()
     sock = bind_socket(settings.port)
@@ -1111,7 +1174,7 @@ def main() -> None:
     source = capture_test_tone if args.test_tone else capture_loopback
 
     log.info("=" * 50)
-    log.info("Winter Ecos iniciado")
+    log.info("Winter Ecos %s iniciado%s", APP_VERSION, " (empaquetado)" if FROZEN else "")
     log.info("Panel:    http://localhost:%d/admin", PORT)
     log.info("Oyentes:  %s", listen_url())
     log.info("Registros: %s", log_path)
@@ -1126,9 +1189,22 @@ def main() -> None:
         timeout_graceful_shutdown=3,  # los flujos de audio no deben bloquear el cierre
     )
     uvicorn_server = uvicorn.Server(config)
-    uvicorn_server.run(sockets=[sock])
+    instance_file().write_text(json.dumps({"port": PORT, "pid": os.getpid()}), encoding="utf-8")
+    try:
+        uvicorn_server.run(sockets=[sock])
+    finally:
+        with suppress(OSError):
+            instance_file().unlink()
     log.info("Winter Ecos cerrado")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception:                       # último recurso: que el usuario sepa qué pasó
+        log.exception("Error inesperado")
+        show_error(f"Winter Ecos se cerró por un error inesperado.\n"
+                   f"Detalles en: {log_dir() / 'winter-ecos.log'}")
+        raise SystemExit(1)

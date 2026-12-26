@@ -1,0 +1,47 @@
+﻿WINTER ECOS 1.0
+Comparte en vivo el audio de tu PC con los teléfonos y computadoras de tu red local.
+=====================================================================================
+
+CÓMO SE USA
+-----------
+En la PC (anfitrión):
+  1. Abre "Winter Ecos" (escritorio o menú Inicio). Se abre el panel en el navegador.
+  2. El instalador ya configuró el firewall para tu red privada (casa u oficina).
+     Si usas la versión portátil, la primera vez Windows pregunta por el acceso a la red:
+     marca "Redes privadas" y pulsa "Permitir acceso".
+  3. Reproduce lo que quieras en la PC: música, un video, un juego...
+
+En cada teléfono o computadora (oyente):
+  1. Conéctalo a la MISMA red Wi-Fi que la PC.
+  2. Escanea el código QR del panel (o escribe el enlace y el PIN).
+  3. Elige el modo:
+       - Video:  retardo mínimo (~0,1 s), para ver la pantalla de la PC a la vez.
+       - Música: sin cortes y sigue sonando con la pantalla apagada.
+     Al salir de la pestaña, el modo Video pasa solo a Música para no cortarse.
+  En computadoras: Espacio pausa/reanuda y M silencia.
+
+Para cerrar: botón "Cerrar servidor" en el panel.
+Si cerraste la pestaña del panel, abre Winter Ecos otra vez y se mostrará de nuevo.
+
+SI ALGO NO FUNCIONA
+-------------------
+- El oyente no conecta:
+    * ¿Está en la misma red Wi-Fi que la PC?
+    * En el panel, revisa "Red para los oyentes": si está marcada como "virtual",
+      elige la de tu Wi-Fi o Ethernet.
+    * Firewall: Panel de control > Firewall de Windows Defender >
+      "Permitir que una aplicación..." > activa Winter Ecos en "Privada".
+    * Si tu red de Windows está como "Pública", cámbiala a "Privada"
+      (Configuración > Red e Internet > tu red).
+- El audio se corta con la pantalla del teléfono apagada: el reproductor muestra
+  una guía para quitar el ahorro de batería al navegador.
+- Windows muestra "Windows protegió su PC" al instalar: pasa con programas nuevos
+  sin firma digital. Pulsa "Más información" > "Ejecutar de todas formas".
+
+ARCHIVOS
+--------
+Configuración:  %LOCALAPPDATA%\WinterEcos\config.toml   (puerto, máximo de oyentes, modos)
+Registro:       %LOCALAPPDATA%\WinterEcos\winter-ecos.log
+Pega esa ruta en la barra del Explorador de archivos para abrir la carpeta.
+Se conservan al desinstalar.
+El programa queda instalado en: C:\Program Files\Winter Ecos

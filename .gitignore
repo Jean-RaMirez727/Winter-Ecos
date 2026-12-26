@@ -1,0 +1,45 @@
+# ---------------------------------------------------------------- Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ---------------------------------------------------------------- entornos virtuales
+.venv/
+.venv-build/
+venv/
+env/
+
+# ---------------------------------------------------------------- construcción (se regenera con build.bat)
+build/
+dist/
+# PyInstaller crea un .spec al ejecutarse sin receta; la receta real del proyecto sí se versiona
+*.spec
+!packaging/winter_ecos.spec
+
+# Vista previa que genera make_icon.py (el README usa docs/icono.png)
+packaging/icon-preview.png
+
+# Entregables comprimidos: se publican en GitHub Releases, no en el repositorio
+*.zip
+*.exe
+
+# ---------------------------------------------------------------- datos locales de ejecución
+# Normalmente viven en %LOCALAPPDATA%\WinterEcos, pero por si se usa --config local:
+*.log
+instance.json
+config.toml
+
+# ---------------------------------------------------------------- secretos (nunca deben subirse)
+.env
+.env.*
+
+# ---------------------------------------------------------------- editores y sistema
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store

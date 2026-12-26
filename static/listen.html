@@ -5,7 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0A1420">
 <title>Winter Ecos</title>
+<link rel="icon" href="/assets/favicon.ico" sizes="any">
 <link rel="icon" type="image/png" href="/assets/favicon.png">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <link rel="stylesheet" href="/assets/theme.css">
 <style>
   body { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 1rem; }
@@ -22,7 +24,8 @@
          letter-spacing: .6rem; padding: .6rem .6rem .6rem 1.2rem; }
   #name { width: 100%; margin-top: .6rem; text-align: center; }
   #connect { width: 100%; margin-top: 1rem; padding: 1rem; font-size: 1.05rem; }
-  #login-status { margin: 1.1rem 0 0; min-height: 1.4em; font-size: .92rem; color: var(--err); }
+  #login-status { margin: 1.1rem 0 0; font-size: .92rem; color: var(--err); }
+  #login-status:empty { display: none; }   /* sin mensaje, sin hueco */
 
   /* ---------- reproductor */
   #player { padding: 1.2rem; display: grid; gap: 1.1rem; }
@@ -81,9 +84,16 @@
                   border-color: var(--border); color: var(--muted); }
   .modes button[aria-checked="true"] { border-color: var(--accent); color: var(--text);
                                        background: rgba(125, 211, 252, .07); }
+  @media (hover: hover) {   /* pasar el mouse no debe parecer "seleccionado" */
+    .modes button[aria-checked="false"]:hover:not(:disabled) { color: var(--text); border-color: var(--muted); }
+  }
   .modes .m-title { font-size: .95rem; font-weight: 600; color: inherit; }
   .modes button[aria-checked="true"] .m-title { color: var(--accent); }
   .modes .m-sub { font-size: .75rem; font-weight: 500; letter-spacing: 0; line-height: 1.3; }
+
+  .mode-note { display: flex; align-items: center; justify-content: space-between; gap: .8rem;
+               margin: -.4rem 0 0; font-size: .85rem; color: var(--muted); }
+  .mode-note .link { flex: none; color: var(--accent); }
 
   /* ---------- aviso de batería */
   .banner { display: grid; gap: .7rem; padding: .9rem 1rem; border: 1px solid var(--border);
@@ -112,6 +122,18 @@
   .tip b { color: var(--text); }
 
   @media (min-width: 700px) { .viz { height: 180px; } }
+  /* Escritorio: tarjeta algo más amplia y aireada; sigue centrada y con ancho máximo,
+     así nunca se estira de borde a borde en monitores grandes. */
+  @media (min-width: 1280px) {
+    #player { width: min(680px, 100%); padding: 1.6rem; gap: 1.3rem; }
+    #player .brand { font-size: 1.5rem; }
+    .viz { height: 210px; }
+    .metrics dd { font-size: 1.08rem; }
+  }
+  .kbd-hint { display: none; }
+  @media (hover: hover) and (pointer: fine) {   /* solo con mouse y teclado */
+    .kbd-hint { display: inline; }
+  }
   @media (max-width: 560px) {
     .metrics { grid-template-columns: repeat(2, 1fr); }
     .viz { height: 130px; }
@@ -148,6 +170,10 @@
       <span class="m-title">Música</span><span class="m-sub">Sin cortes · sigue en 2.º plano</span>
     </button>
   </div>
+  <p id="mode-note" class="mode-note hidden">
+    <span>Se cambió a Música al salir de la pestaña.</span>
+    <button id="back-to-video" class="link">Volver a Video</button>
+  </p>
 
   <div id="battery" class="banner hidden" role="region" aria-label="Aviso de batería">
     <p id="battery-text"></p>
@@ -178,7 +204,7 @@
   </dl>
 
   <div class="footer">
-    <span id="host"></span>
+    <span><span id="host"></span><span class="kbd-hint"> · Espacio: pausa · M: silencio</span></span>
     <button id="leave" class="link">Salir</button>
   </div>
 </section>
@@ -247,6 +273,7 @@ const S = {
   attempt: 0,
   reconnects: 0,
   everConnected: false,
+  autoMusic: false,       // el reproductor pasó a Música solo, al salir de la pestaña
 };
 const prefs = { volume: 1, muted: false };
 let pin = "", token = null, ws = null, retryTimer = null, audioTimer = null, config = null;
@@ -379,11 +406,19 @@ function applyVolume() {
   live.setVolume(prefs.muted ? 0 : prefs.volume);
 }
 
-function setMode(mode) {
-  if (mode === S.mode || !MODES[mode]) return;
+/**
+ * Cambia el modo de escucha. `auto` = lo decidió el reproductor (p. ej. al salir de la
+ * pestaña): no se guarda como preferencia, así la próxima visita respeta la elección del oyente.
+ */
+function setMode(mode, { auto = false } = {}) {
+  if (!MODES[mode]) return;
+  S.autoMusic = auto && mode === "music";
+  if (!auto) {                                // la elección explícita se guarda siempre,
+    modeFromUser = true;                      // aunque el modo ya estuviera activo
+    try { localStorage.setItem("ecos.mode", mode); } catch {}
+  }
+  if (mode === S.mode) { render(); return; }
   S.mode = mode;
-  modeFromUser = true;
-  try { localStorage.setItem("ecos.mode", mode); } catch {}
   send({ mode });
   if (mode === "video") live.unlock();        // se llama dentro del clic: permite activar el audio
   if (S.phase === "live" && !S.userPaused) startEngine();
@@ -668,7 +703,9 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     send({ viz: false });     // en segundo plano no se dibuja: no hace falta enviar barras
     viz.stop();
-    if (S.mode === "video") { live.stop(); applyVolume(); }   // pasa al flujo continuo, ya sonando
+    // Fuera de la pestaña el modo Video no sirve (no se ve la pantalla y Android congela la página):
+    // se pasa a Música. El flujo continuo ya está sonando, así que el cambio es inmediato.
+    if (S.mode === "video") setMode("music", { auto: true });
     battery.onHidden();
     return;
   }
@@ -1009,6 +1046,7 @@ function render() {
   for (const btn of document.querySelectorAll(".modes [data-mode]")) {
     btn.setAttribute("aria-checked", String(btn.dataset.mode === S.mode));
   }
+  $("mode-note").classList.toggle("hidden", !(S.autoMusic && S.mode === "music" && S.phase !== "ended"));
 
   const showPlay = S.userPaused || S.needsTap || S.phase === "ended";
   $("play").innerHTML = showPlay ? ICONS.play : ICONS.pause;
@@ -1097,8 +1135,9 @@ $("connect").onclick = () => {
 $("pin").addEventListener("keydown", (e) => { if (e.key === "Enter") $("connect").click(); });
 
 for (const btn of document.querySelectorAll(".modes [data-mode]")) {
-  btn.onclick = () => setMode(btn.dataset.mode);
+  btn.onclick = () => setMode(btn.dataset.mode);      // elección del oyente: se guarda
 }
+$("back-to-video").onclick = () => setMode("video");
 
 $("play").onclick = () => {
   if (S.phase === "ended") return;
@@ -1119,6 +1158,14 @@ $("reconnect").onclick = () => {
   reconnectNow();
 };
 $("leave").onclick = leave;
+
+// Atajos de teclado (computadoras): Espacio = pausa/reanudar, M = silenciar.
+document.addEventListener("keydown", (e) => {
+  const typing = e.target.closest?.("input, textarea, select, button, [contenteditable]");
+  if (typing || e.ctrlKey || e.metaKey || e.altKey || $("player").classList.contains("hidden")) return;
+  if (e.code === "Space") { e.preventDefault(); $("play").click(); }
+  else if (e.key === "m" || e.key === "M") $("mute").click();
+});
 
 // ---------------------------------------------------------------- preferencias del oyente
 function savePrefs() {

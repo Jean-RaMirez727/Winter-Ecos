@@ -1,0 +1,15 @@
+﻿PRIMER USO DE WINTER ECOS
+=========================
+
+1. Al abrir Winter Ecos se abre su panel en el navegador.
+
+2. El instalador ya permitió el acceso desde tu red privada (casa u oficina).
+   Si tu red de Windows figura como "Pública", cámbiala a "Privada" en
+   Configuración > Red e Internet; si no, los teléfonos no podrán conectarse.
+
+3. En los teléfonos o computadoras (conectados a tu misma red Wi-Fi),
+   escanea el código QR del panel o escribe el enlace y el PIN.
+
+4. Para cerrar Winter Ecos, usa el botón "Cerrar servidor" del panel.
+   Si cerraste la pestaña del panel, vuelve a abrir Winter Ecos:
+   se abrirá el panel del que ya está funcionando.

@@ -71,15 +71,23 @@ button {
   cursor: pointer;
   transition: background .12s, border-color .12s, color .12s;
 }
-button:hover:not(:disabled) { background: var(--accent-2); border-color: var(--accent-2); }
+/* El estado "hover" solo en dispositivos con puntero real: en pantallas táctiles queda
+   "pegado" tras tocar un botón y confunde (parece seleccionado). */
+@media (hover: hover) {
+  button:hover:not(:disabled) { background: var(--accent-2); border-color: var(--accent-2); }
+}
 
 button.ghost { background: transparent; color: var(--text); border-color: var(--border); }
-button.ghost:hover:not(:disabled) { background: transparent; color: var(--accent); border-color: var(--accent); }
+@media (hover: hover) {
+  button.ghost:hover:not(:disabled) { background: transparent; color: var(--accent); border-color: var(--accent); }
+}
 
 button.warn { background: transparent; color: var(--warn); border-color: var(--warn); }
 button.danger { background: transparent; color: var(--err); border-color: var(--err); }
-button.warn:hover:not(:disabled),
-button.danger:hover:not(:disabled) { background: var(--surface); border-color: currentColor; }
+@media (hover: hover) {
+  button.warn:hover:not(:disabled),
+  button.danger:hover:not(:disabled) { background: var(--surface); border-color: currentColor; }
+}
 
 button:disabled { opacity: .3; cursor: default; }
 
