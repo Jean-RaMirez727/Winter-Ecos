@@ -2,117 +2,1136 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0A1420">
 <title>Winter Ecos</title>
+<link rel="icon" type="image/png" href="/assets/favicon.png">
+<link rel="stylesheet" href="/assets/theme.css">
 <style>
-  body { margin:0; min-height:100vh; display:grid; place-items:center;
-         background:#0f1420; color:#e6edf6; font-family:system-ui, sans-serif; }
-  .card { width:min(340px, 90vw); text-align:center; }
-  h1 { font-weight:600; letter-spacing:.5px; }
-  input { width:100%; box-sizing:border-box; font-size:2rem; text-align:center;
-          letter-spacing:.6rem; padding:.6rem; border-radius:12px; border:1px solid #2c3a52;
-          background:#182033; color:inherit; }
-  button { width:100%; margin-top:1rem; padding:1rem; font-size:1.1rem; border:0;
-           border-radius:12px; background:#4c8dff; color:white; cursor:pointer; }
-  button.secondary { background:#2c3a52; }
-  #status { margin-top:1rem; min-height:1.5em; color:#9fb0c8; }
-  .hidden { display:none; }
+  body { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 1rem; }
+  .card { width: min(600px, 100%); }
+
+  /* ---------- marca */
+  .brand { margin: 0; font-size: 1.35rem; font-weight: 600; letter-spacing: .02em; }
+  .brand span { color: var(--accent); }
+
+  /* ---------- acceso */
+  #login { text-align: center; padding: 1.8rem 1.4rem; max-width: 360px; }
+  #login .label { display: block; margin: .3rem 0 1.4rem; }
+  #pin { width: 100%; font-size: 2rem; font-weight: 600; text-align: center;
+         letter-spacing: .6rem; padding: .6rem .6rem .6rem 1.2rem; }
+  #name { width: 100%; margin-top: .6rem; text-align: center; }
+  #connect { width: 100%; margin-top: 1rem; padding: 1rem; font-size: 1.05rem; }
+  #login-status { margin: 1.1rem 0 0; min-height: 1.4em; font-size: .92rem; color: var(--err); }
+
+  /* ---------- reproductor */
+  #player { padding: 1.2rem; display: grid; gap: 1.1rem; }
+  .top { display: flex; align-items: center; justify-content: space-between; gap: .8rem; }
+
+  .pill { display: inline-flex; align-items: center; gap: .5rem; padding: .3rem .65rem;
+          border: 1px solid currentColor; border-radius: var(--radius); white-space: nowrap;
+          font-size: .72rem; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; }
+  .pill::before { content: ""; width: 7px; height: 7px; background: currentColor; }
+  .pill.ok   { color: var(--ok); }
+  .pill.ok::before { animation: blink 1.6s steps(2, start) infinite; }
+  .pill.busy { color: var(--accent); }
+  .pill.warn { color: var(--warn); }
+  .pill.self { color: var(--muted); }
+  .pill.err  { color: var(--err); }
+  @keyframes blink { to { opacity: .25; } }
+
+  .viz { position: relative; height: 150px; background: var(--bg);
+         border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+  .viz canvas { width: 100%; height: 100%; display: block; }
+
+  #note { margin: -.3rem 0 0; font-size: .9rem; color: var(--muted); }
+  #note:empty { display: none; }
+  #note.warn { color: var(--warn); }
+  #note.err { color: var(--err); }
+
+  .controls { display: flex; align-items: center; gap: .7rem; }
+  .icon-btn { display: grid; place-items: center; padding: 0; width: 44px; height: 44px; flex: none; }
+  .icon-btn svg { width: 22px; height: 22px; fill: currentColor; }
+  #play { width: 60px; height: 60px; }
+  #play svg { width: 28px; height: 28px; }
+  #play.resume { background: transparent; color: var(--accent); }   /* pausa propia: contorno */
+  .volume { flex: 1; display: flex; align-items: center; gap: .6rem; min-width: 0; }
+  #reconnect { flex: none; }
+
+  input[type="range"] { flex: 1; min-width: 0; height: 28px; padding: 0; border: 0;
+                        background: transparent; accent-color: var(--accent); cursor: pointer; }
+
+  .metrics { display: grid; grid-template-columns: repeat(4, 1fr); margin: 0;
+             border-top: 1px solid var(--border); padding-top: 1rem; gap: .8rem; }
+  .metrics div { min-width: 0; }
+  .metrics dt { margin-bottom: .3rem; }
+  .metrics dd { margin: 0; font-size: 1rem; font-weight: 600; }
+  .metrics small { display: block; color: var(--muted); font-size: .75rem; margin-top: .15rem; }
+  .nowrap { white-space: nowrap; }
+
+  .footer { display: flex; justify-content: space-between; align-items: center;
+            font-size: .8rem; color: var(--muted); }
+  .link { background: none; border: 0; padding: .2rem 0; color: var(--muted);
+          font-weight: 500; text-decoration: underline; text-underline-offset: 3px; }
+  .link:hover:not(:disabled) { background: none; color: var(--accent); }
+
+  /* ---------- selector de modo */
+  .modes { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+  .modes button { display: grid; gap: .2rem; text-align: left; padding: .65rem .8rem;
+                  border-color: var(--border); color: var(--muted); }
+  .modes button[aria-checked="true"] { border-color: var(--accent); color: var(--text);
+                                       background: rgba(125, 211, 252, .07); }
+  .modes .m-title { font-size: .95rem; font-weight: 600; color: inherit; }
+  .modes button[aria-checked="true"] .m-title { color: var(--accent); }
+  .modes .m-sub { font-size: .75rem; font-weight: 500; letter-spacing: 0; line-height: 1.3; }
+
+  /* ---------- aviso de batería */
+  .banner { display: grid; gap: .7rem; padding: .9rem 1rem; border: 1px solid var(--border);
+            border-left: 3px solid var(--accent); border-radius: var(--radius); background: var(--bg); }
+  .banner.warn { border-left-color: var(--warn); }
+  .banner p { margin: 0; font-size: .9rem; line-height: 1.45; }
+  .banner strong { color: var(--text); }
+  .banner .actions { display: flex; gap: .5rem; flex-wrap: wrap; }
+  .banner button { padding: .5rem .8rem; font-size: .85rem; }
+
+  /* ---------- guía (diálogo) */
+  dialog { width: min(520px, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); padding: 0;
+           color: var(--text); background: var(--surface); border: 1px solid var(--border);
+           border-radius: var(--radius); }
+  dialog::backdrop { background: rgba(5, 10, 18, .75); }
+  .dlg { display: grid; gap: 1rem; padding: 1.2rem; }
+  .dlg h2 { margin: 0; font-size: 1.1rem; font-weight: 600; }
+  .dlg p { margin: 0; font-size: .9rem; line-height: 1.5; color: var(--muted); }
+  .tabs { display: flex; gap: .4rem; flex-wrap: wrap; }
+  .tabs button { padding: .45rem .7rem; font-size: .82rem; }
+  .tabs button[aria-selected="true"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+  .steps { margin: 0; padding-left: 1.3rem; display: grid; gap: .55rem; font-size: .92rem; line-height: 1.45; }
+  .steps b { color: var(--accent); font-weight: 600; }
+  .tip { padding: .7rem .8rem; border: 1px dashed var(--border); border-radius: var(--radius);
+         font-size: .85rem; line-height: 1.45; color: var(--muted); }
+  .tip b { color: var(--text); }
+
+  @media (min-width: 700px) { .viz { height: 180px; } }
+  @media (max-width: 560px) {
+    .metrics { grid-template-columns: repeat(2, 1fr); }
+    .viz { height: 130px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pill.ok::before { animation: none; }
+  }
 </style>
 </head>
 <body>
-<div class="card">
-  <h1>Winter Ecos</h1>
-  <div id="login">
-    <input id="pin" inputmode="numeric" maxlength="4" placeholder="PIN" autocomplete="off">
-    <button id="connect">Escuchar</button>
+
+<section id="login" class="card">
+  <h1 class="brand">Winter <span>Ecos</span></h1>
+  <span class="label">Audio en vivo · red local</span>
+  <input id="pin" class="num" inputmode="numeric" maxlength="4" placeholder="PIN"
+         autocomplete="off" aria-label="PIN de 4 dígitos">
+  <input id="name" maxlength="30" placeholder="Tu nombre (opcional)" autocomplete="nickname"
+         aria-label="Tu nombre, para que el anfitrión te reconozca">
+  <button id="connect">Escuchar</button>
+  <p id="login-status" role="alert"></p>
+</section>
+
+<section id="player" class="card hidden" aria-label="Reproductor">
+  <div class="top">
+    <h1 class="brand">Winter <span>Ecos</span></h1>
+    <span id="pill" class="pill busy" role="status" aria-live="polite">Conectando</span>
   </div>
-  <div id="player" class="hidden">
-    <button id="toggle">Pausar</button>
+
+  <div class="modes" role="radiogroup" aria-label="Modo de escucha">
+    <button role="radio" data-mode="video" class="ghost" aria-checked="true">
+      <span class="m-title">Video</span><span class="m-sub">Retardo mínimo · pantalla encendida</span>
+    </button>
+    <button role="radio" data-mode="music" class="ghost" aria-checked="false">
+      <span class="m-title">Música</span><span class="m-sub">Sin cortes · sigue en 2.º plano</span>
+    </button>
   </div>
-  <p id="status"></p>
-</div>
+
+  <div id="battery" class="banner hidden" role="region" aria-label="Aviso de batería">
+    <p id="battery-text"></p>
+    <div class="actions">
+      <button id="battery-how">Cómo hacerlo</button>
+      <button id="battery-resume" class="ghost hidden">Reanudar audio</button>
+      <button id="battery-done" class="ghost">Ya lo hice</button>
+    </div>
+  </div>
+
+  <div class="viz"><canvas id="viz" aria-hidden="true"></canvas></div>
+  <p id="note" aria-live="polite"></p>
+
+  <div class="controls">
+    <button id="play" class="icon-btn" aria-label="Pausar"></button>
+    <div class="volume">
+      <button id="mute" class="icon-btn ghost" aria-label="Silenciar" aria-pressed="false"></button>
+      <input id="volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volumen">
+    </div>
+    <button id="reconnect" class="ghost hidden">Reconectar</button>
+  </div>
+
+  <dl class="metrics">
+    <div><dt class="label">Escuchando</dt><dd id="m-time" class="num">0:00</dd></div>
+    <div><dt class="label">Retardo</dt><dd id="m-lat" class="num">—</dd><small id="m-lat-src">búfer del navegador</small></div>
+    <div><dt class="label">Calidad</dt><dd id="m-quality">—</dd><small id="m-bitrate"></small></div>
+    <div><dt class="label">Reconexiones</dt><dd id="m-rc" class="num">0</dd></div>
+  </dl>
+
+  <div class="footer">
+    <span id="host"></span>
+    <button id="leave" class="link">Salir</button>
+  </div>
+</section>
+
+<dialog id="guide" aria-labelledby="guide-title">
+  <div class="dlg">
+    <h2 id="guide-title">Mantener el audio con la pantalla apagada</h2>
+    <p>Android limita a las apps en segundo plano para ahorrar batería. Una página web no puede
+       cambiar ese ajuste por ti: tienes que quitarle las restricciones a
+       <b id="guide-browser">tu navegador</b>. Solo se hace una vez.</p>
+    <div class="tip"><b>Atajo:</b> mantén presionado el ícono de <span class="browser-name">tu navegador</span>
+       en la pantalla de inicio → toca <b>ⓘ Información de la app</b> → sigue desde el paso de <b>Batería</b>.</div>
+    <div class="tabs" role="tablist" aria-label="Marca del teléfono">
+      <button role="tab" data-brand="samsung" class="ghost">Samsung</button>
+      <button role="tab" data-brand="xiaomi" class="ghost">Xiaomi · Redmi · POCO</button>
+      <button role="tab" data-brand="other" class="ghost">Otros (Pixel, Motorola…)</button>
+    </div>
+    <ol id="guide-steps" class="steps" role="tabpanel"></ol>
+    <p>Los nombres pueden variar un poco según la versión de Android. ¿Otra marca? Busca tu modelo en
+       <b>dontkillmyapp.com</b>.</p>
+    <button id="guide-close">Entendido</button>
+  </div>
+</dialog>
+
+<audio id="audio" preload="none"></audio>
 
 <script>
-const LEAD = 0.08;       // colchón inicial (s) para absorber variaciones de la red
-const MAX_AHEAD = 0.5;   // si vamos más adelantados que esto, se descarta el paquete
-
+"use strict";
 const $ = (id) => document.getElementById(id);
-let ctx, gain, ws, config, playhead = 0, paused = false, hostState = "live";
+const audio = $("audio");
 
-// Si llegó por el QR, el PIN viene en la URL: solo falta tocar "Escuchar".
-$("pin").value = new URLSearchParams(location.search).get("pin") ?? "";
+// ---------------------------------------------------------------- constantes
+const FINAL_CODES = new Set([1008, 4001, 4002, 4003, 4004, 4005, 4008]);  // no reintentar
+const RETRY_MAX_MS = 15000;
+const WATCHDOG_MS = 2000;
 
-function showStatus() {
-  if (paused) $("status").textContent = "En pausa";
-  else if (hostState === "paused") $("status").textContent = "El anfitrión pausó la transmisión";
-  else $("status").textContent = "En vivo";
+// Retardo máximo del flujo continuo antes de un reinicio limpio del búfer.
+// Ya NO se acelera la reproducción: estirar el audio para no cambiar el tono deja
+// artefactos audibles en la música. Un único reinicio con fundido es más limpio.
+const STREAM_BACKUP_MAX_LATENCY = 3;   // s, flujo de respaldo del modo Video (2.º plano)
+const tuningValue = (key, fallback) => config?.tuning?.[key] ?? fallback;
+
+const MODES = {
+  video: { title: "Video", sub: "Retardo mínimo · pantalla encendida" },
+  music: { title: "Música", sub: "Sin cortes · sigue en 2.º plano" },
+};
+
+const ICONS = {
+  play:   '<svg viewBox="0 0 24 24"><path d="M7 4.5v15l12.5-7.5z"/></svg>',
+  pause:  '<svg viewBox="0 0 24 24"><path d="M6 4.5h4.5v15H6zM13.5 4.5H18v15h-4.5z"/></svg>',
+  volume: '<svg viewBox="0 0 24 24"><path d="M3 9h4l5-4.5v15L7 15H3zM15 8.3a5 5 0 0 1 0 7.4l-1.3-1.4a3 3 0 0 0 0-4.6zM17.6 5.4a9 9 0 0 1 0 13.2l-1.3-1.4a7 7 0 0 0 0-10.4z"/></svg>',
+  muted:  '<svg viewBox="0 0 24 24"><path d="M3 9h4l5-4.5v15L7 15H3zM15.3 9.1l1.4-1.4L19 10l2.3-2.3 1.4 1.4-2.3 2.3 2.3 2.3-1.4 1.4L19 12.8l-2.3 2.3-1.4-1.4 2.3-2.3z"/></svg>',
+};
+
+// ---------------------------------------------------------------- estado
+// Una sola fuente de verdad; render() traduce el estado a la interfaz.
+const S = {
+  phase: "idle",          // idle | connecting | live | reconnecting | ended
+  mode: "video",          // video | music   (elección del oyente)
+  userPaused: false,      // pausa del propio oyente
+  hostState: "live",      // live | paused   (pausa del anfitrión)
+  signal: "ok",           // ok | no_signal | error
+  buffering: false,
+  needsTap: false,        // el navegador bloqueó la reproducción automática
+  reason: "",
+  attempt: 0,
+  reconnects: 0,
+  everConnected: false,
+};
+const prefs = { volume: 1, muted: false };
+let pin = "", token = null, ws = null, retryTimer = null, audioTimer = null, config = null;
+let listenedMs = 0;
+// El evento "pause" llega DESPUÉS (es asíncrono): una bandera que se apaga en la misma línea
+// no sirve. Se usa una ventana de tiempo para reconocer las pausas que provoca el propio código.
+let internalPauseUntil = 0;
+function pauseInternally() {
+  internalPauseUntil = performance.now() + 1000;
+  audio.pause();
+}
+let streamResets = 0, restarting = false, modeFromUser = false, listenerName = "";
+let playedBase = 0;   // segundos de audio reproducidos en flujos anteriores (cada src reinicia currentTime)
+const playedSeconds = () => playedBase + (audio.src ? audio.currentTime : 0);
+
+// Motor activo: Web Audio en vivo solo en modo Video y con la pestaña visible.
+const engine = () => (S.mode === "video" && !document.hidden ? "live" : "stream");
+
+// ---------------------------------------------------------------- WebSocket de control
+function connect() {
+  clearTimeout(retryTimer);
+  if (ws) return;
+  S.phase = S.everConnected ? "reconnecting" : "connecting";
+  render();
+
+  const query = token ? `t=${encodeURIComponent(token)}`
+                      : `pin=${pin}&name=${encodeURIComponent(listenerName)}`;
+  const sock = new WebSocket(`ws://${location.host}/ws?${query}`);
+  sock.binaryType = "arraybuffer";
+  ws = sock;
+
+  sock.onmessage = (e) => {
+    if (sock !== ws) return;                    // mensaje de una conexión ya descartada
+    if (e.data instanceof ArrayBuffer) return viz.push(new Uint8Array(e.data));
+
+    const msg = JSON.parse(e.data);
+    if (msg.token) onSession(msg);
+    if (msg.state) S.hostState = msg.state;
+    if (msg.signal) S.signal = msg.signal;
+    render();
+  };
+
+  sock.onclose = (e) => {
+    if (sock !== ws) return;
+    ws = null;
+    if (FINAL_CODES.has(e.code)) return endSession(e.reason || "Desconectado.");
+    if (e.code === 4006) {                       // sesión expirada: volver a entrar con el PIN
+      token = null;
+      stopEngines();
+    }
+    scheduleReconnect();
+  };
 }
 
-$("connect").onclick = () => {
-  const pin = $("pin").value.trim();
-  if (!/^\d{4}$/.test(pin)) { $("status").textContent = "El PIN tiene 4 dígitos."; return; }
+function onSession(msg) {
+  const isNewToken = msg.token !== token;
+  token = msg.token;
+  config = msg;
+  if (S.everConnected && S.phase === "reconnecting") S.reconnects++;
+  S.everConnected = true;
+  S.phase = "live";
+  S.attempt = 0;
+  const firstTime = $("player").classList.contains("hidden");   // aún no se mostraba el reproductor
+  const suggested = msg.tuning?.defaultMode;
+  if (firstTime && !modeFromUser && MODES[suggested]) S.mode = suggested;   // el oyente aún no eligió
+  showPlayer();
+  if (firstTime) battery.intro();
+  send({ viz: !document.hidden && !S.userPaused, mode: S.mode });
+  if (!S.userPaused && (isNewToken || !enginesHealthy())) startEngine();
+}
 
-  // El AudioContext debe crearse dentro de un gesto del usuario (política de autoplay).
-  ctx ??= new AudioContext({ sampleRate: 48000 });
-  ctx.resume();
-  gain ??= ctx.createGain();
-  gain.connect(ctx.destination);
+function scheduleReconnect() {
+  if (S.phase === "ended") return;
+  S.attempt++;
+  S.phase = "reconnecting";
+  // Backoff exponencial con "jitter" (variación aleatoria) para no reconectar todos a la vez.
+  const delay = Math.min(1000 * 2 ** (S.attempt - 1), RETRY_MAX_MS) * (0.8 + Math.random() * 0.4);
+  retryTimer = setTimeout(connect, delay);
+  render();
+}
 
-  ws = new WebSocket(`ws://${location.host}/ws?pin=${pin}`);
-  ws.binaryType = "arraybuffer";
-  $("status").textContent = "Conectando…";
+function reconnectNow() {
+  S.attempt = 0;
+  if (ws) ws.close();         // onclose programará la reconexión
+  else connect();
+  if (S.mode === "video") live.unlock();
+  startEngine();
+}
 
-  ws.onmessage = (e) => {
-    if (typeof e.data === "string") {          // mensajes de control (JSON)
-      const msg = JSON.parse(e.data);
-      if (msg.sampleRate) {                    // primer mensaje: configuración
-        config = msg;
-        $("login").classList.add("hidden");
-        $("player").classList.remove("hidden");
-      }
-      if (msg.state) hostState = msg.state;
-      showStatus();
-      return;
+function send(message) {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+}
+
+function endSession(reason) {
+  S.phase = "ended";
+  S.reason = reason;
+  clearTimeout(retryTimer);
+  clearTimeout(audioTimer);
+  stopEngines();
+  token = null;
+  render();
+  if (!S.everConnected) showLogin(reason);   // falló al entrar (PIN, sala llena…): mostrar en el acceso
+}
+
+// ---------------------------------------------------------------- motores de reproducción
+// El flujo continuo (<audio>) corre SIEMPRE, también en modo Video (silenciado):
+// así, al pasar a 2.º plano basta con quitarle el silencio, sin arrancar nada nuevo
+// justo cuando el sistema está congelando la página.
+function startEngine() {
+  if (!token || S.phase === "ended" || S.userPaused) return;
+  if (engine() === "live") live.start(); else live.stop();
+  if (!streamActive()) startAudio();
+  applyVolume();
+  render();
+}
+
+function stopEngines() {
+  live.stop();
+  stopAudio();
+}
+
+const streamActive = () => audio.src.includes("/stream") && !audio.paused && !audio.error;
+const enginesHealthy = () => streamActive() && (engine() !== "live" || live.active);
+
+/** Volumen del oyente aplicado al motor audible; el otro queda en silencio. */
+function applyVolume() {
+  const liveAudible = engine() === "live" && live.active;
+  audio.volume = prefs.volume;
+  audio.muted = prefs.muted || liveAudible;
+  live.setVolume(prefs.muted ? 0 : prefs.volume);
+}
+
+function setMode(mode) {
+  if (mode === S.mode || !MODES[mode]) return;
+  S.mode = mode;
+  modeFromUser = true;
+  try { localStorage.setItem("ecos.mode", mode); } catch {}
+  send({ mode });
+  if (mode === "video") live.unlock();        // se llama dentro del clic: permite activar el audio
+  if (S.phase === "live" && !S.userPaused) startEngine();
+  render();
+}
+
+// ---------------------------------------------------------------- flujo continuo (<audio> nativo)
+function startAudio() {
+  clearTimeout(audioTimer);
+  if (!token || S.phase === "ended") return;
+  audio.playbackRate = 1;
+  if (!restarting) audio.volume = prefs.volume;
+  playedBase = playedSeconds();
+  internalPauseUntil = performance.now() + 1000;   // cambiar el src puede disparar "pause"
+  audio.src = `/stream?t=${encodeURIComponent(token)}&_=${Date.now()}`;  // nueva URL = volver al presente
+  audio.play().then(() => { S.needsTap = false; render(); }).catch((err) => {
+    if (err.name === "NotAllowedError") { S.needsTap = true; render(); }   // AbortError se ignora
+  });
+}
+
+function stopAudio() {
+  playedBase = playedSeconds();
+  pauseInternally();
+  audio.removeAttribute("src");
+  audio.load();
+}
+
+/** Cambia el volumen del <audio> de forma gradual (los saltos bruscos se oyen como "clic"). */
+function rampVolume(target, ms) {
+  return new Promise((resolve) => {
+    const from = audio.volume, t0 = performance.now();
+    const step = () => {
+      const k = Math.min(1, (performance.now() - t0) / ms);
+      audio.volume = from + (target - from) * k;
+      if (k < 1 && !document.hidden) setTimeout(step, 20);
+      else { audio.volume = target; resolve(); }
+    };
+    step();
+  });
+}
+
+/** Reinicio limpio del búfer: baja el volumen, vuelve al presente y lo sube de nuevo. */
+async function cleanRestart() {
+  if (restarting) return;
+  restarting = true;
+  streamResets++;
+  const audible = !document.hidden && !audio.muted && !audio.paused;
+  if (audible) await rampVolume(0, 250);
+  startAudio();
+  if (audible) {
+    audio.addEventListener("playing", () => rampVolume(prefs.volume, 300), { once: true });
+    setTimeout(() => { if (audio.volume === 0) applyVolume(); }, 4000);   // seguro: nunca quedar mudo
+  }
+  restarting = false;
+  render();
+}
+
+function scheduleAudioRestart() {
+  if (S.userPaused || S.phase === "ended" || !token) return;
+  clearTimeout(audioTimer);
+  S.reconnects++;
+  audioTimer = setTimeout(startAudio, 1500);
+}
+
+function pauseByUser() {
+  S.userPaused = true;
+  send({ viz: false });       // en pausa el servidor no necesita calcular ni enviar barras
+  live.stop();
+  pauseInternally();          // se conserva el src: la notificación del sistema sigue visible
+  render();
+}
+
+function resumeByUser() {
+  S.userPaused = false;
+  send({ viz: !document.hidden });
+  S.needsTap = false;
+  if (S.mode === "video") live.unlock();
+  stopAudio();                // retoma en vivo, no desde donde se pausó
+  startEngine();
+}
+
+audio.addEventListener("playing", () => { S.buffering = false; render(); });
+audio.addEventListener("waiting", () => { S.buffering = true; render(); });
+audio.addEventListener("pause", () => {
+  // Pausa externa (otra app tomó el audio, auriculares desconectados, pantalla de bloqueo):
+  // se trata como pausa del oyente para no reanudar por sorpresa.
+  const external = performance.now() > internalPauseUntil && audio.src.includes("/stream");
+  if (external && S.phase !== "ended") { S.userPaused = true; live.stop(); }
+  render();
+});
+audio.addEventListener("error", scheduleAudioRestart);
+audio.addEventListener("ended", scheduleAudioRestart);
+
+function streamLatency() {
+  const b = audio.buffered;
+  if (!b.length || audio.paused) return null;
+  return Math.max(0, b.end(b.length - 1) - audio.currentTime);
+}
+
+/** Retardo de lo que el oyente está escuchando ahora mismo. */
+const latency = () => (engine() === "live" && live.active ? live.latency() : streamLatency());
+
+// ---------------------------------------------------------------- modo Video: Web Audio en vivo
+const live = (() => {
+  const LEAD_MIN = 0.06;      // colchón mínimo (s)
+  const LEAD_MAX = 0.24;      // colchón máximo: más retardo, pero sin cortes en Wi-Fi inestable
+  const LEAD_UP = 0.03;       // tras un corte, el colchón crece esto
+  const LEAD_DOWN = 0.005;    // con la red estable, baja esto…
+  const CALM = 10;            // …cada 10 s sin cortes
+  const FADE = 0.008;         // fundido de 8 ms en cada discontinuidad: evita el "clic"
+  const SUSTAIN = 1.0;        // el exceso de retardo debe durar 1 s antes de resincronizar
+  const DROP_AFTER_RESYNC = 0.03;   // paquetes atrasados que llegan en ráfaga tras resincronizar
+
+  let ctx = null, fader = null, gain = null, sock = null, gen = 0, retry = null, started = false;
+  let playhead = 0, lead = 0.08, calmSince = 0, overSince = null, dropUntil = 0;
+  let scheduled = new Set(), adjustments = 0;
+
+  /** Crea o reactiva el AudioContext. Debe llamarse dentro de un gesto del usuario la 1.ª vez. */
+  function unlock() {
+    if (!ctx) {
+      ctx = new AudioContext({ sampleRate: config?.sampleRate ?? 48000, latencyHint: "interactive" });
+      fader = ctx.createGain();     // fundidos (resincronización)
+      gain = ctx.createGain();      // volumen del oyente
+      fader.connect(gain);
+      gain.connect(ctx.destination);
     }
-    if (!paused) schedule(new Int16Array(e.data));
-  };
-
-  ws.onclose = (e) => {
-    $("status").textContent = e.reason || "Desconectado.";   // el servidor envía el motivo
-    $("login").classList.remove("hidden");
-    $("player").classList.add("hidden");
-  };
-};
-
-$("toggle").onclick = () => {
-  paused = !paused;
-  gain.gain.value = paused ? 0 : 1;
-  playhead = 0;   // al reanudar, vuelve a sincronizar con el presente
-  $("toggle").textContent = paused ? "Reanudar" : "Pausar";
-  showStatus();
-};
-
-function schedule(pcm) {
-  const { channels, sampleRate } = config;
-  const frames = pcm.length / channels;
-  const buffer = ctx.createBuffer(channels, frames, sampleRate);
-
-  // Des-intercalar: [L0 R0 L1 R1 ...] -> canal L y canal R, de int16 a float [-1, 1].
-  for (let c = 0; c < channels; c++) {
-    const out = buffer.getChannelData(c);
-    for (let i = 0; i < frames; i++) out[i] = pcm[i * channels + c] / 32768;
+    if (ctx.state !== "running") {
+      ctx.resume().then(() => { S.needsTap = false; render(); }).catch(() => {});
+    }
   }
 
-  const now = ctx.currentTime;
-  if (playhead < now) playhead = now + LEAD;   // nos quedamos sin audio: re-colchón
-  if (playhead > now + MAX_AHEAD) return;      // acumulamos retraso: descartar
+  const outputLatency = () => ctx.outputLatency || ctx.baseLatency || 0;
 
-  const src = ctx.createBufferSource();
-  src.buffer = buffer;
-  src.connect(gain);
-  src.start(playhead);
-  playhead += buffer.duration;
+  function start() {
+    if (sock) return;
+    if (!token || S.phase === "ended") return;
+    unlock();
+    const my = ++gen;
+    reset();
+    sock = new WebSocket(`ws://${location.host}/live?t=${encodeURIComponent(token)}`);
+    sock.binaryType = "arraybuffer";
+    sock.onmessage = (e) => { if (my === gen) schedule(new Int16Array(e.data)); };
+    sock.onclose = (e) => {
+      if (my !== gen) return;
+      sock = null;
+      started = false;
+      applyVolume();                              // vuelve a sonar el flujo continuo
+      if (FINAL_CODES.has(e.code) || e.code === 4006) return;   // el canal de control decide
+      S.reconnects++;
+      retry = setTimeout(() => { if (my === gen && engine() === "live" && !S.userPaused) start(); }, 1000);
+    };
+  }
+
+  function stop() {
+    gen++;
+    clearTimeout(retry);
+    if (sock) { sock.onclose = null; sock.onmessage = null; sock.close(); sock = null; }
+    reset();
+  }
+
+  function reset() {
+    for (const node of scheduled) { try { node.stop(); } catch {} }
+    scheduled.clear();
+    started = false;
+    playhead = 0;
+    overSince = null;
+  }
+
+  function fadeIn(at) {
+    const g = fader.gain;
+    g.cancelScheduledValues(at);
+    g.setValueAtTime(0, at);
+    g.linearRampToValueAtTime(1, at + FADE);
+  }
+
+  /** Reinicio limpio: fundido de salida, se descarta lo programado y se vuelve al colchón. */
+  function resync(now) {
+    const g = fader.gain;
+    g.cancelScheduledValues(now);
+    g.setValueAtTime(g.value, now);
+    g.linearRampToValueAtTime(0, now + FADE);
+    for (const node of scheduled) { try { node.stop(now + FADE); } catch {} }
+    scheduled.clear();
+    playhead = now + FADE + lead;
+    dropUntil = now + DROP_AFTER_RESYNC;
+    adjustments++;
+  }
+
+  function schedule(pcm) {
+    if (!ctx || ctx.state !== "running" || !config) return;
+    const now = ctx.currentTime;
+    if (now < dropUntil) return;                    // resto de una ráfaga atrasada
+
+    const ch = config.channels, frames = pcm.length / ch;
+    const buffer = ctx.createBuffer(ch, frames, config.sampleRate);
+    for (let c = 0; c < ch; c++) {                 // [L R L R…] -> canales separados, int16 -> float
+      const out = buffer.getChannelData(c);
+      for (let i = 0; i < frames; i++) out[i] = pcm[i * ch + c] / 32768;
+    }
+
+    let discontinuity = false;
+    if (playhead < now) {                          // nos quedamos sin audio
+      if (started) { lead = Math.min(LEAD_MAX, lead + LEAD_UP); adjustments++; }
+      playhead = now + lead;
+      calmSince = now;
+      discontinuity = true;
+    } else if (now - calmSince > CALM && lead > LEAD_MIN) {
+      lead = Math.max(LEAD_MIN, lead - LEAD_DOWN);  // red estable: un poco menos de retardo
+      calmSince = now;
+    }
+
+    // Exceso de retardo (deriva de relojes o ráfagas): UNA resincronización limpia,
+    // en lugar de descartar paquete por paquete (cada descarte era un "clic").
+    const limit = Math.max(lead + 0.1, tuningValue("videoMaxLatency", 0.35) - outputLatency());
+    const ahead = playhead - now;
+    if (ahead > limit) {
+      overSince ??= now;
+      if (now - overSince > SUSTAIN || ahead > limit + 0.5) {
+        resync(now);
+        overSince = null;
+        discontinuity = true;
+      }
+    } else {
+      overSince = null;
+    }
+
+    const node = ctx.createBufferSource();
+    node.buffer = buffer;
+    node.connect(fader);
+    node.onended = () => scheduled.delete(node);
+    node.start(playhead);
+    scheduled.add(node);
+    if (discontinuity) fadeIn(playhead);
+    playhead += buffer.duration;
+    if (!started) { started = true; applyVolume(); render(); }   // ya suena: silenciar el respaldo
+  }
+
+  return {
+    unlock, start, stop,
+    get active() { return started; },
+    get blocked() { return !!ctx && ctx.state !== "running"; },
+    get adjustments() { return adjustments; },
+    get lead() { return lead; },
+    /** Búfer programado + retardo de salida del dispositivo (dato real del navegador). */
+    latency() {
+      if (!ctx || !started) return null;
+      return Math.max(0, playhead - ctx.currentTime) + outputLatency();
+    },
+    setVolume(v) { if (gain) gain.gain.value = v; },
+  };
+})();
+
+// ---------------------------------------------------------------- vigilante
+let lastTime = -1, stuckChecks = 0, lastTick = performance.now();
+setInterval(() => {
+  // Tiempo de escucha: se suma lo transcurrido si se estaba oyendo (robusto ante pausas del reloj).
+  const now = performance.now();
+  const producing = live.active || (!audio.paused && !S.buffering);
+  const audible = S.phase === "live" && !S.userPaused && S.hostState === "live" && producing;
+  if (audible) listenedMs += now - lastTick;
+  lastTick = now;
+  renderMetrics();
+}, 1000);
+
+setInterval(() => {
+  if (S.phase !== "live" || S.userPaused || !token) return;
+  if (engine() === "live" && live.blocked) { S.needsTap = true; render(); }
+  if (S.needsTap) return;
+  const lat = streamLatency();
+  const maxLatency = S.mode === "music" ? tuningValue("musicMaxLatency", 6) : STREAM_BACKUP_MAX_LATENCY;
+  if (lat !== null && lat > maxLatency) cleanRestart();
+  if (!audio.paused && audio.currentTime === lastTime) {
+    if (++stuckChecks >= 3) { stuckChecks = 0; scheduleAudioRestart(); }
+  } else stuckChecks = 0;
+  lastTime = audio.currentTime;
+  if (!audio.src.includes("/stream")) startAudio();
+  if (engine() === "live" && !live.active) live.start();
+}, WATCHDOG_MS);
+
+// ---------------------------------------------------------------- ciclo de vida de la página
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    send({ viz: false });     // en segundo plano no se dibuja: no hace falta enviar barras
+    viz.stop();
+    if (S.mode === "video") { live.stop(); applyVolume(); }   // pasa al flujo continuo, ya sonando
+    battery.onHidden();
+    return;
+  }
+  battery.onVisible();        // antes de reconectar: mide lo que pasó mientras no se veía
+  send({ viz: !S.userPaused });
+  viz.start();
+  if (S.phase !== "ended" && S.phase !== "idle") {
+    if (!ws) { S.attempt = 0; connect(); }
+    if (!S.userPaused) startEngine();          // en modo Video vuelve a Web Audio
+  }
+});
+
+window.addEventListener("online", () => {
+  if (S.phase === "reconnecting") { S.attempt = 0; connect(); }
+});
+
+window.addEventListener("pagehide", () => {
+  // Al cerrar la pestaña se avisa al servidor para que libere el lugar al instante.
+  if (token) navigator.sendBeacon("/leave", token);
+});
+
+// ---------------------------------------------------------------- Media Session
+function setupMediaSession() {
+  if (!("mediaSession" in navigator)) return;
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: "Winter Ecos · En vivo",
+    artist: `Desde ${location.hostname}`,
+    album: "Red local",
+    artwork: [
+      { src: "/assets/icon-512.png", sizes: "512x512", type: "image/png" },
+      { src: "/assets/icon-192.png", sizes: "192x192", type: "image/png" },
+    ],
+  });
+  const handlers = { play: resumeByUser, pause: pauseByUser, stop: leave };
+  for (const [action, fn] of Object.entries(handlers)) {
+    try { navigator.mediaSession.setActionHandler(action, fn); } catch { /* acción no soportada */ }
+  }
 }
+
+// ---------------------------------------------------------------- ahorro de batería (Android)
+// Una web NO puede pedir la exención de batería ni abrir los Ajustes: eso solo lo hace una app
+// nativa. Lo que sí podemos: detectar el problema y guiar al usuario hasta el ajuste correcto.
+const battery = (() => {
+  const ua = navigator.userAgent;
+  const isAndroid = /Android/i.test(ua);
+  const browser = /SamsungBrowser/i.test(ua) ? "Samsung Internet"
+                : /EdgA/i.test(ua)           ? "Microsoft Edge"
+                : /OPR\//i.test(ua)          ? "Opera"
+                : /Firefox/i.test(ua)        ? "Firefox"
+                : /Chrome/i.test(ua)         ? "Chrome"
+                :                              "tu navegador";
+  const KEY = "ecos.battery-ok";
+  const MIN_AWAY = 10;        // s fuera de la pestaña para evaluar
+  const MIN_LOST = 5;         // s sin sonido para considerar que hubo corte
+  let hiddenAt = null;
+
+  const STEPS = {
+    samsung: [
+      `Abre <b>Ajustes</b> → <b>Aplicaciones</b> → <b>${browser}</b>.`,
+      `Toca <b>Batería</b> y elige <b>Sin restricciones</b>.`,
+      `En <b>Ajustes</b> → <b>Batería</b> → <b>Límites de uso en segundo plano</b>, revisa que
+       ${browser} no esté en <b>Aplicaciones en suspensión</b> ni en <b>suspensión profunda</b>.`,
+      `Mientras escuchas, evita activar el <b>Ahorro de energía</b>.`,
+    ],
+    xiaomi: [
+      `Abre <b>Ajustes</b> → <b>Aplicaciones</b> → <b>Administrar aplicaciones</b> → <b>${browser}</b>.`,
+      `Toca <b>Ahorro de batería</b> y elige <b>Sin restricciones</b>.`,
+      `Activa <b>Inicio automático</b>.`,
+      `En <b>Recientes</b>, mantén presionada la tarjeta de ${browser} y toca el <b>candado</b> para que no se cierre.`,
+    ],
+    other: [
+      `Abre <b>Ajustes</b> → <b>Aplicaciones</b> → <b>Ver todas las apps</b> → <b>${browser}</b>.`,
+      `Toca <b>Uso de batería de la app</b>, activa <b>Permitir uso en segundo plano</b> y elige <b>Sin restricciones</b>.`,
+      `Mientras escuchas, evita activar el <b>Ahorro de batería</b>.`,
+    ],
+  };
+
+  const dismissed = () => { try { return localStorage.getItem(KEY) === "1"; } catch { return false; } };
+
+  function show(kind, lost = 0) {
+    $("battery").classList.toggle("warn", kind === "warn");
+    $("battery-text").innerHTML = kind === "warn"
+      ? `<strong>Tu teléfono cortó el audio en segundo plano</strong> (unos ${Math.round(lost)} s sin sonido).
+         Para evitarlo, quita las restricciones de batería a <strong>${browser}</strong>.`
+      : `<strong>Consejo:</strong> para que el audio siga con la pantalla apagada, quita las
+         restricciones de batería a <strong>${browser}</strong>.`;
+    $("battery-resume").classList.toggle("hidden", !(kind === "warn" && (S.userPaused || audio.paused)));
+    $("battery").classList.remove("hidden");
+  }
+
+  function selectBrand(brand) {
+    for (const tab of document.querySelectorAll(".tabs [data-brand]")) {
+      tab.setAttribute("aria-selected", String(tab.dataset.brand === brand));
+    }
+    $("guide-steps").innerHTML = STEPS[brand].map((s) => `<li>${s}</li>`).join("");
+  }
+
+  // Textos fijos del propio código (no datos externos): innerHTML es seguro aquí.
+  $("guide-browser").textContent = browser;
+  for (const el of document.querySelectorAll(".browser-name")) el.textContent = browser;
+  for (const tab of document.querySelectorAll(".tabs [data-brand]")) {
+    tab.onclick = () => selectBrand(tab.dataset.brand);
+  }
+  selectBrand(/SamsungBrowser/i.test(ua) ? "samsung" : "other");
+
+  $("battery-how").onclick = () => $("guide").showModal();
+  $("guide-close").onclick = () => $("guide").close();
+  $("battery-done").onclick = () => {
+    try { localStorage.setItem(KEY, "1"); } catch {}
+    $("battery").classList.add("hidden");
+  };
+  $("battery-resume").onclick = () => {
+    $("battery-resume").classList.add("hidden");
+    resumeByUser();
+  };
+
+  return {
+    isAndroid,
+    /** Primer ingreso desde Android: consejo preventivo (una sola vez). */
+    intro() { if (isAndroid && !dismissed()) show("intro"); },
+    onHidden() {
+      const playing = !audio.paused && !S.userPaused && S.phase === "live";
+      hiddenAt = playing ? { wall: performance.now(), played: playedSeconds() } : null;
+    },
+    /** Al volver: si sonó bastante menos de lo que pasó, el sistema cortó el audio. */
+    onVisible() {
+      if (!isAndroid || !hiddenAt) return;
+      const away = (performance.now() - hiddenAt.wall) / 1000;
+      const lost = away - (playedSeconds() - hiddenAt.played);
+      hiddenAt = null;
+      if (away >= MIN_AWAY && lost >= MIN_LOST) show("warn", lost);
+    },
+  };
+})();
+
+// ---------------------------------------------------------------- visualizador
+// Barras tipo cápsula sobre una línea base, crecen solo hacia arriba (graves a la izquierda).
+// Rendimiento: 3 trazos por fotograma (todas las barras van en un mismo camino), 30 fps,
+// arreglos reservados una sola vez y el bucle se detiene solo cuando no hay nada que animar.
+const viz = (() => {
+  const canvas = $("viz");
+  const ctx = canvas.getContext("2d");
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const FRAME_MS = 1000 / (reduceMotion ? 15 : 30);
+  const ATTACK = reduceMotion ? 0.15 : 0.05;    // s: constante de subida (ágil)
+  const RELEASE = reduceMotion ? 0.6 : 0.3;     // s: constante de caída (gradual)
+  const KERNEL = [1, 3, 5, 3, 1];               // suavizado espacial entre barras vecinas
+  const KERNEL_SUM = 13;
+  const DOT_LEVEL = 0.015;                      // por debajo, la barra se dibuja como punto tenue
+  const MAX_FRAMES = 48;
+
+  let W = 0, H = 0, dpr = 1, barW = 0, step = 0, count = 0, firstX = 0, baseY = 0, maxLen = 0;
+  let gradient = null, raf = null, lastDraw = 0, idleDrawn = false;
+  let targets = new Float32Array(0), levels = new Float32Array(0), scratch = new Float32Array(0);
+  const frames = [];
+  let band = null;                              // última trama vigente (32 niveles 0-255)
+
+  /** Calcula tamaños proporcionales al contenedor. Se llama al cambiar el tamaño. */
+  function layout() {
+    const cssW = canvas.clientWidth, cssH = canvas.clientHeight;
+    if (!cssW || !cssH) return false;
+    dpr = Math.min(devicePixelRatio || 1, 2);
+    W = canvas.width = Math.round(cssW * dpr);              // cambiar el tamaño borra el lienzo
+    H = canvas.height = Math.round(cssH * dpr);
+    barW = Math.min(6, Math.max(3, cssW / 95)) * dpr;      // grosor proporcional al ancho
+    const gap = barW * 1.15;
+    step = barW + gap;
+    const n = Math.max(8, Math.floor((W - barW * 2 + gap) / step));
+    firstX = (W - (n * step - gap)) / 2 + barW / 2;          // margen igual a ambos lados
+    baseY = H - Math.max(barW * 1.5, H * 0.12);             // línea base inferior
+    maxLen = Math.max(0, baseY - H * 0.1 - barW);           // largo útil (sin los extremos redondos)
+
+    if (n !== count) {                                      // conservar la forma al redimensionar
+      const old = levels;
+      levels = new Float32Array(n);
+      for (let i = 0; i < n && old.length; i++) levels[i] = old[Math.round(i * (old.length - 1) / (n - 1))];
+      targets = new Float32Array(n);
+      scratch = new Float32Array(n);
+      count = n;
+    }
+    gradient = ctx.createLinearGradient(0, 0, W, 0);       // paleta actual: aurora boreal
+    gradient.addColorStop(0, "#4ADE80");
+    gradient.addColorStop(0.5, "#2DD4BF");
+    gradient.addColorStop(1, "#A78BFA");
+    ctx.lineCap = "round";                                  // extremos tipo cápsula
+    ctx.lineWidth = barW;
+    return true;
+  }
+
+  function isLive() {
+    const playing = engine() === "live" ? live.active : !S.buffering;
+    return S.phase === "live" && !S.userPaused && !S.needsTap && playing
+        && S.hostState === "live" && S.signal === "ok";
+  }
+
+  /** Trama que corresponde a lo que suena AHORA (las barras llegan antes que el audio). */
+  function pickFrame() {
+    const due = performance.now() - (latency() ?? 0) * 1000;
+    while (frames.length && frames[0].t <= due) band = frames.shift().data;
+  }
+
+  /** Niveles objetivo: interpolación de bandas a barras + suavizado espacial (olas). */
+  function computeTargets(live) {
+    if (!live || !band) { targets.fill(0); return; }
+    const last = band.length - 1;
+    for (let i = 0; i < count; i++) {
+      const pos = (i / (count - 1)) * last;
+      const lo = pos | 0, hi = lo < last ? lo + 1 : lo, f = pos - lo;
+      scratch[i] = (band[lo] + (band[hi] - band[lo]) * f) / 255;
+    }
+    for (let i = 0; i < count; i++) {
+      let acc = 0;
+      for (let k = -2; k <= 2; k++) {
+        const j = i + k < 0 ? 0 : i + k >= count ? count - 1 : i + k;   // bordes: repetir el extremo
+        acc += scratch[j] * KERNEL[k + 2];
+      }
+      targets[i] = acc / KERNEL_SUM;
+    }
+  }
+
+  function draw(now) {
+    raf = null;
+    if (document.hidden || !count) return;
+    if (now - lastDraw < FRAME_MS - 2) { raf = requestAnimationFrame(draw); return; }   // tope de fps
+    const dt = Math.min(0.1, (now - lastDraw) / 1000);
+    lastDraw = now;
+
+    const live = isLive();
+    if (live) pickFrame(); else { frames.length = 0; band = null; }
+    computeTargets(live);
+
+    // Suavizado temporal independiente de los fps: sube rápido, cae despacio.
+    const kUp = 1 - Math.exp(-dt / ATTACK), kDown = 1 - Math.exp(-dt / RELEASE);
+    let energy = 0;
+    for (let i = 0; i < count; i++) {
+      const d = targets[i] - levels[i];
+      levels[i] += d * (d > 0 ? kUp : kDown);
+      energy += levels[i];
+    }
+    const idle = !live && energy < 0.002 * count;
+    if (idle && idleDrawn) return;               // en reposo ya dibujado: el bucle se detiene
+    paint();
+    idleDrawn = idle;
+    raf = requestAnimationFrame(draw);
+  }
+
+  /** Dibuja: barras (degradado), puntos tenues y el núcleo de luz. Sin crear objetos. */
+  function paint() {
+    ctx.clearRect(0, 0, W, H);
+    ctx.strokeStyle = gradient;
+
+    ctx.beginPath();                              // barras con señal
+    for (let i = 0; i < count; i++) {
+      if (levels[i] < DOT_LEVEL) continue;
+      const x = firstX + i * step;
+      ctx.moveTo(x, baseY);
+      ctx.lineTo(x, baseY - levels[i] * maxLen - 0.01);
+    }
+    ctx.globalAlpha = 1;
+    ctx.stroke();
+
+    ctx.beginPath();                              // silencio: puntos circulares (alto = grosor)
+    for (let i = 0; i < count; i++) {
+      if (levels[i] >= DOT_LEVEL) continue;
+      const x = firstX + i * step;
+      ctx.moveTo(x, baseY);
+      ctx.lineTo(x, baseY - 0.01);               // largo casi 0 + extremos redondos = punto
+    }
+    ctx.globalAlpha = 0.45;
+    ctx.stroke();
+
+    ctx.beginPath();                              // núcleo de luz en la base de cada barra
+    for (let i = 0; i < count; i++) {
+      const len = levels[i] * maxLen;
+      if (len < barW) continue;
+      const x = firstX + i * step;
+      ctx.moveTo(x, baseY);
+      ctx.lineTo(x, baseY - len * 0.35);
+    }
+    ctx.strokeStyle = "#E6F4FB";
+    ctx.globalAlpha = 0.45;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  /** Arranca el bucle si está detenido. Si no hay nada que animar, draw() lo vuelve a detener. */
+  function wake() {
+    if (!raf && !document.hidden && count) raf = requestAnimationFrame(draw);
+  }
+
+  new ResizeObserver(() => {
+    if (!layout()) return;
+    idleDrawn = false;
+    paint();                                      // repintar de inmediato: sin parpadeo
+    wake();
+  }).observe(canvas);
+
+  return {
+    push(data) {
+      if (document.hidden || !isLive()) return;     // en pausa no se guarda ni se despierta nada
+      if (frames.length >= MAX_FRAMES) frames.shift();
+      frames.push({ t: performance.now(), data });
+      wake();
+    },
+    start: wake,
+    wake,
+    stop() {
+      if (raf) cancelAnimationFrame(raf);
+      raf = null;
+      frames.length = 0;
+      band = null;
+    },
+  };
+})();
+
+// ---------------------------------------------------------------- interfaz
+function view() {
+  if (S.phase === "ended")        return ["Desconectado", "err", S.reason, "err"];
+  if (S.phase === "connecting")   return ["Conectando", "busy", "", ""];
+  if (S.phase === "reconnecting") return ["Reconectando", "busy",
+    `Se perdió la conexión. Reintento ${S.attempt}… El audio que ya llegó sigue sonando.`, ""];
+  if (S.needsTap)                 return ["Listo", "busy", "Toca ▶ para activar el audio.", ""];
+  if (S.userPaused)               return ["Pausado por ti", "self", "Al reanudar vuelves al momento en vivo.", ""];
+  if (S.hostState === "paused")   return ["Pausa del anfitrión", "warn",
+    "El anfitrión pausó la transmisión. Sigues conectado: volverá a sonar sola.", "warn"];
+  if (S.signal !== "ok")          return ["Sin señal", "warn", "La PC no está reproduciendo audio en este momento.", "warn"];
+  if (engine() === "live" ? !live.active : S.buffering) return ["Cargando", "busy", "", ""];
+  return ["En vivo", "ok", "", ""];
+}
+
+function render() {
+  const [pill, tone, note, noteTone] = view();
+  $("pill").textContent = pill;
+  $("pill").className = `pill ${tone}`;
+  $("note").textContent = note;
+  $("note").className = noteTone;
+
+  for (const btn of document.querySelectorAll(".modes [data-mode]")) {
+    btn.setAttribute("aria-checked", String(btn.dataset.mode === S.mode));
+  }
+
+  const showPlay = S.userPaused || S.needsTap || S.phase === "ended";
+  $("play").innerHTML = showPlay ? ICONS.play : ICONS.pause;
+  $("play").setAttribute("aria-label", showPlay ? "Reproducir" : "Pausar");
+  $("play").classList.toggle("resume", S.userPaused);
+  $("play").disabled = S.phase === "connecting" || S.phase === "ended";
+
+  const off = prefs.muted || prefs.volume === 0;
+  $("mute").innerHTML = off ? ICONS.muted : ICONS.volume;
+  $("mute").setAttribute("aria-pressed", String(prefs.muted));
+  $("mute").setAttribute("aria-label", prefs.muted ? "Activar sonido" : "Silenciar");
+
+  $("reconnect").classList.toggle("hidden", S.phase !== "reconnecting" && S.phase !== "ended");
+  $("reconnect").textContent = S.phase === "ended" ? "Volver a entrar" : "Reconectar";
+
+  if ("mediaSession" in navigator) {
+    navigator.mediaSession.playbackState = showPlay ? "paused" : "playing";
+  }
+  renderMetrics();
+  viz.wake();                 // un cambio de estado puede requerir animar (o volver al reposo)
+}
+
+function formatDuration(ms) {
+  const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+  const ss = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
+const fmt = (n, digits) => n.toLocaleString("es", { maximumFractionDigits: digits, minimumFractionDigits: digits });
+
+function renderMetrics() {
+  $("m-time").textContent = formatDuration(listenedMs);
+  const lat = latency();
+  const isLive = engine() === "live" && live.active;
+  $("m-lat").textContent = lat === null ? "—" : isLive ? `${fmt(lat * 1000, 0)} ms` : `${fmt(lat, 1)} s`;
+  const fixes = live.adjustments + streamResets;
+  $("m-lat-src").textContent = (isLive ? "búfer + salida de audio" : "búfer del navegador")
+    + (fixes ? ` · ${fixes} ${fixes === 1 ? "ajuste" : "ajustes"}` : "");
+  $("m-rc").textContent = S.reconnects;
+  if (config) {
+    $("m-quality").textContent = `${config.sampleRate / 1000} kHz · ${config.channels === 2 ? "Estéreo" : "Mono"}`;
+    const mbps = config.sampleRate * config.channels * config.bits / 1e6;
+    $("m-bitrate").textContent = `PCM sin compresión · ${fmt(mbps, 1)}\u00A0Mbps`;
+  }
+}
+
+function showPlayer() {
+  $("login").classList.add("hidden");
+  $("player").classList.remove("hidden");
+  $("host").textContent = `Conectado a ${location.host}` + (config?.name ? ` · como ${config.name}` : "");
+  viz.start();
+}
+
+function showLogin(message = "") {
+  viz.stop();
+  $("player").classList.add("hidden");
+  $("login").classList.remove("hidden");
+  $("login-status").textContent = message;
+}
+
+function leave() {
+  if (token) navigator.sendBeacon("/leave", token);
+  const sock = ws;
+  ws = null;
+  sock?.close();
+  endSession("Saliste de la transmisión.");
+  showLogin();
+}
+
+// ---------------------------------------------------------------- eventos de la interfaz
+$("pin").value = new URLSearchParams(location.search).get("pin") ?? "";
+
+$("connect").onclick = () => {
+  pin = $("pin").value.trim();
+  listenerName = $("name").value.trim().slice(0, 30);
+  try { localStorage.setItem("ecos.name", listenerName); } catch {}
+  if (!/^\d{4}$/.test(pin)) { $("login-status").textContent = "El PIN tiene 4 dígitos."; return; }
+  $("login-status").textContent = "";
+  Object.assign(S, { phase: "idle", userPaused: false, reason: "", attempt: 0,
+                     reconnects: 0, everConnected: false, needsTap: false });
+  listenedMs = 0;
+  if (S.mode === "video") live.unlock();   // gesto del usuario: habilita el audio del modo Video
+  setupMediaSession();
+  connect();
+};
+$("pin").addEventListener("keydown", (e) => { if (e.key === "Enter") $("connect").click(); });
+
+for (const btn of document.querySelectorAll(".modes [data-mode]")) {
+  btn.onclick = () => setMode(btn.dataset.mode);
+}
+
+$("play").onclick = () => {
+  if (S.phase === "ended") return;
+  if (S.userPaused || S.needsTap) resumeByUser(); else pauseByUser();
+};
+
+$("mute").onclick = () => { prefs.muted = !prefs.muted; savePrefs(); applyVolume(); render(); };
+$("volume").oninput = (e) => {
+  prefs.volume = Number(e.target.value);
+  if (prefs.volume > 0) prefs.muted = false;
+  savePrefs();
+  applyVolume();
+  render();
+};
+
+$("reconnect").onclick = () => {
+  if (S.phase === "ended") { showLogin(S.reason); return; }
+  reconnectNow();
+};
+$("leave").onclick = leave;
+
+// ---------------------------------------------------------------- preferencias del oyente
+function savePrefs() {
+  try { localStorage.setItem("ecos.audio", JSON.stringify({ v: prefs.volume, m: prefs.muted })); } catch {}
+}
+try {
+  const p = JSON.parse(localStorage.getItem("ecos.audio") ?? "null");
+  if (p) { prefs.volume = p.v; prefs.muted = p.m; $("volume").value = p.v; }
+  const m = localStorage.getItem("ecos.mode");
+  if (MODES[m]) { S.mode = m; modeFromUser = true; }
+  $("name").value = localStorage.getItem("ecos.name") ?? "";
+} catch {}
+render();
 </script>
 </body>
 </html>

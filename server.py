@@ -1,189 +1,815 @@
-"""Winter Ecos v0.2 — transmite el audio de la PC a navegadores de la red local. (En Desarrollo)
+r"""Winter Ecos v0.8 — transmite el audio de la PC a navegadores de la red local.
+
+Canales de cada oyente:
+    WebSocket /ws       -> control: autenticación, estado, visualizador, modo elegido.
+    HTTP      /stream   -> modo Música: WAV continuo en un <audio> nativo (sigue en 2.º plano).
+    WebSocket /live     -> modo Video: PCM directo a Web Audio, ~0,1-0,2 s de retardo.
+
 Uso:
     python server.py               # captura el audio real de Windows (loopback)
-    python server.py --test-tone   # tono de 440 Hz para probar la red
+    python server.py --test-tone   # tono de prueba para probar la red
     python server.py --no-browser  # no abrir el panel automáticamente
-"""
+    python server.py --port 8100   # puerto inicial (si está ocupado, prueba los siguientes)
+    python server.py --max-listeners 5
 
+Configuración: %LOCALAPPDATA%\WinterEcos\config.toml (se crea sola la primera vez).
+Prioridad: argumento de la línea de comandos > config.toml > valor predeterminado.
+"""
 import argparse
 import asyncio
 import io
+import ipaddress
 import json
+import logging
+import os
+import re
 import secrets
 import socket
+import struct
+import sys
 import threading
+import tomllib
+import unicodedata
 import time
 import webbrowser
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 import numpy as np
 import qrcode
 import qrcode.image.svg
 import uvicorn
-from fastapi import (
-    APIRouter,
-    Depends,
-    FastAPI,
-    HTTPException,
-    Request,
-    WebSocket,
-    WebSocketDisconnect,
-)
-from fastapi.responses import FileResponse, Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+try:                        # nombres de adaptadores ("Wi-Fi", "VirtualBox…"); opcional
+    import psutil  # type: ignore
+except ImportError:         # pragma: no cover
+    psutil = None
+
+log = logging.getLogger("ecos")
 
 # ---------------------------------------------------------------- configuración
 SAMPLE_RATE = 48_000
 CHANNELS = 2
-FRAMES_PER_CHUNK = 960  # 20 ms por paquete
+BITS = 16
+FRAMES_PER_CHUNK = 960      # 20 ms por paquete
+CHUNK_SECONDS = FRAMES_PER_CHUNK / SAMPLE_RATE
 MAX_LISTENERS = 10
-QUEUE_SIZE = 25  # ~0.5 s de colchón por oyente
-PORT = 8000
+DEFAULT_PORT = 8000
+PORT_ATTEMPTS = 20          # si el puerto está ocupado, se prueban los siguientes
+PORT = DEFAULT_PORT         # puerto real en uso (se fija al arrancar)
 STATIC = Path(__file__).parent / "static"
 LOCALHOST = {"127.0.0.1", "::1"}
+LOCAL_NAMES = {"localhost", "127.0.0.1", "::1"}
+
+# Colas por oyente: el modo Música prioriza no perder audio; el modo Video, el presente.
+STREAM_QUEUE = 150          # 3 s de reserva en el servidor (Música)
+LIVE_QUEUE = 10             # 0,2 s (Video): lo viejo se descarta
+SILENCE_AFTER = 0.1
+SILENCE = bytes(int(SILENCE_AFTER * SAMPLE_RATE) * CHANNELS * BITS // 8)
+
+# Sesiones
+SESSION_GRACE = 45.0
+TOMBSTONE_TTL = 600.0
+TICK = 1.0
+
+# Visualizador
+VIZ_BANDS = 32
+VIZ_EVERY = 3
+VIZ_DB_RANGE = (-60.0, -6.0)
+
+# Límite de intentos de PIN (por IP)
+PIN_MAX_FAILURES = 5
+PIN_WINDOW = 60.0
+PIN_LOCKOUT = 60.0
+
+# Supervisor de captura
+RETRY_MIN = 1.0
+RETRY_MAX = 10.0
+HEALTHY_RUN = 5.0
+NO_SIGNAL_AFTER = 2.0
+DEVICE_CHECK_EVERY = 50
+
+NAME_MAX = 30               # largo máximo del nombre que escribe el oyente
+
+CONFIG_TEMPLATE = """\
+# Configuración de Winter Ecos
+# Si un valor no es válido, se usa el predeterminado y se anota en el registro.
+# Los argumentos de la línea de comandos tienen prioridad sobre este archivo.
+
+[servidor]
+puerto = 8000              # 1024 a 65535 (si está ocupado, se prueban los siguientes)
+abrir_navegador = true     # abrir el panel al iniciar
+max_oyentes = 10           # 1 a 50
+
+[audio]
+reserva_musica_s = 3.0     # audio guardado por oyente en modo Música: 0.5 a 10
+reserva_video_s = 0.2      # audio guardado por oyente en modo Video: 0.1 a 1.0
+
+[oyentes]
+modo_predeterminado = "video"   # "video" o "musica" (el oyente puede cambiarlo)
+retardo_max_musica_s = 6.0      # por encima, el búfer se reinicia limpio: 2 a 30
+retardo_max_video_ms = 350      # por encima, se resincroniza: 150 a 1000
+"""
+
+
+@dataclass
+class Settings:
+    port: int = DEFAULT_PORT
+    open_browser: bool = True
+    max_listeners: int = 10
+    music_reserve: float = 3.0
+    video_reserve: float = 0.2
+    default_mode: str = "video"
+    music_max_latency: float = 6.0
+    video_max_latency_ms: int = 350
+
+
+# (sección, clave) -> (atributo, tipo, validación). Lista blanca: lo demás se ignora.
+SETTING_FIELDS = {
+    ("servidor", "puerto"):             ("port", int, lambda v: 1024 <= v <= 65535),
+    ("servidor", "abrir_navegador"):    ("open_browser", bool, None),
+    ("servidor", "max_oyentes"):        ("max_listeners", int, lambda v: 1 <= v <= 50),
+    ("audio", "reserva_musica_s"):      ("music_reserve", float, lambda v: 0.5 <= v <= 10),
+    ("audio", "reserva_video_s"):       ("video_reserve", float, lambda v: 0.1 <= v <= 1.0),
+    ("oyentes", "modo_predeterminado"): ("default_mode", str, lambda v: v in ("video", "musica")),
+    ("oyentes", "retardo_max_musica_s"): ("music_max_latency", float, lambda v: 2 <= v <= 30),
+    ("oyentes", "retardo_max_video_ms"): ("video_max_latency_ms", int, lambda v: 150 <= v <= 1000),
+}
+
+SETTINGS = Settings()
+
+
+def load_settings(path: Path) -> Settings:
+    """Lee config.toml validando cada valor. Un archivo de configuración también es
+    entrada no confiable: un valor malo nunca debe tumbar el programa."""
+    settings = Settings()
+    if not path.exists():
+        try:
+            path.write_text(CONFIG_TEMPLATE, encoding="utf-8")
+            log.info("Configuración creada con valores predeterminados: %s", path)
+        except OSError as exc:
+            log.warning("No se pudo crear %s: %s", path, exc)
+        return settings
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        log.warning("config.toml no se pudo leer (%s): se usan valores predeterminados", exc)
+        return settings
+
+    for section, values in data.items():
+        if not isinstance(values, dict):
+            log.warning("Opción fuera de sección en config.toml: %s (se ignora)", section)
+            continue
+        for key, value in values.items():
+            spec = SETTING_FIELDS.get((section, key))
+            if spec is None:
+                log.warning("Opción desconocida [%s] %s (se ignora)", section, key)
+                continue
+            attr, kind, valid = spec
+            if kind is float and type(value) is int:
+                value = float(value)                      # 3 en lugar de 3.0 también vale
+            # type() y no isinstance(): en Python, True es un int y no debe pasar como número
+            if type(value) is not kind or (valid is not None and not valid(value)):
+                log.warning("[%s] %s = %r no es válido: se usa %r", section, key, value, getattr(settings, attr))
+                continue
+            setattr(settings, attr, value)
+    return settings
+
+
+def apply_settings(settings: Settings) -> None:
+    global SETTINGS, MAX_LISTENERS, STREAM_QUEUE, LIVE_QUEUE
+    SETTINGS = settings
+    MAX_LISTENERS = settings.max_listeners
+    STREAM_QUEUE = max(1, round(settings.music_reserve / CHUNK_SECONDS))
+    LIVE_QUEUE = max(1, round(settings.video_reserve / CHUNK_SECONDS))
+
+
+def tuning() -> dict:
+    """Parámetros que el reproductor necesita conocer (vienen de la configuración)."""
+    return {
+        "defaultMode": "music" if SETTINGS.default_mode == "musica" else "video",
+        "musicMaxLatency": SETTINGS.music_max_latency,
+        "videoMaxLatency": SETTINGS.video_max_latency_ms / 1000,
+    }
+
+
+# ------------------------------------------------ identificación del oyente
+def clean_name(raw: str) -> str | None:
+    """Nombre escrito por el oyente: se quitan caracteres de control e invisibles
+    (incluidos los que invierten el texto, usados para disfrazar nombres) y se recorta."""
+    # Saltos de línea y tabulaciones pasan a espacio (separan palabras); el resto de
+    # controles e invisibles se elimina.
+    visible = "".join(" " if ch.isspace() else ch for ch in raw
+                      if ch.isspace() or not unicodedata.category(ch).startswith("C"))
+    text = " ".join(visible.split())[:NAME_MAX]
+    return text or None
+
+
+def describe_device(user_agent: str) -> str:
+    """Sistema y navegador a partir del User-Agent. El modelo casi nunca está:
+    Chrome lo oculta desde 2023 y la alternativa (Client Hints) exige HTTPS."""
+    ua = user_agent[:512]
+    system = ("iPhone" if "iPhone" in ua else "iPad" if "iPad" in ua
+              else "Android" if "Android" in ua else "Windows" if "Windows" in ua
+              else "macOS" if "Mac OS X" in ua else "Linux" if "Linux" in ua else "Otro")
+    browser = ("Samsung Internet" if "SamsungBrowser" in ua else "Edge" if "Edg" in ua
+               else "Opera" if "OPR/" in ua else "Firefox" if ("Firefox" in ua or "FxiOS" in ua)
+               else "Chrome" if ("Chrome" in ua or "CriOS" in ua) else "Safari" if "Safari" in ua
+               else "Navegador")
+    match = re.search(r"Android [\d.]+; ([^;)]+?)(?: Build/[^;)]*)?[;)]", ua)
+    model = match.group(1).strip() if match else ""
+    parts = [system, browser]
+    # "K" es el modelo genérico de Chrome; "Mobile"/"Tablet" los pone Firefox en ese lugar
+    if model and model not in ("K", "wv", "Linux", "Mobile", "Tablet"):
+        parts.insert(1, model)
+    return " · ".join(parts)
+
+
+# Adaptadores que casi nunca son la red Wi-Fi/LAN real
+VIRTUAL_HINTS = ("virtualbox", "vmware", "vethernet", "hyper-v", "wsl", "loopback",
+                 "tailscale", "zerotier", "hamachi", "vpn", "tap", "tun", "docker", "bluetooth")
 
 State = Literal["live", "paused", "stopped"]
+Mode = Literal["video", "music"]
 
 CLOSE_REASONS = {
     4001: "PIN incorrecto",
     4002: "Sala llena",
     4003: "Transmisión detenida",
     4004: "Expulsado por el anfitrión",
+    4005: "Demasiados intentos",
+    4006: "Sesión expirada",
+    4008: "El anfitrión cerró Winter Ecos",
 }
 
 
+# ---------------------------------------------------------------- registros (logging)
+def log_dir() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share"
+    path = Path(base) / "WinterEcos"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+class RedactSecrets(logging.Filter):
+    """Oculta PIN y tokens en los registros (uvicorn escribe las URL completas).
+
+    Un secreto en un log es un secreto filtrado: cualquiera que lea el archivo
+    podría secuestrar una sesión.
+    """
+    PATTERN = re.compile(r"([?&](?:pin|t)=)[^&\s\"']+")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        if "=" in message:
+            record.msg = self.PATTERN.sub(r"\1***", message)
+            record.args = None
+        return True
+
+
+def setup_logging() -> Path:
+    """Registros a archivo siempre, y a consola solo si existe.
+
+    En un .exe sin ventana, sys.stderr es None: escribir ahí rompería el
+    programa, así que ese handler simplemente no se crea.
+    """
+    path = log_dir() / "winter-ecos.log"
+    fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S")
+    handlers: list[logging.Handler] = [
+        RotatingFileHandler(path, maxBytes=1_000_000, backupCount=3, encoding="utf-8")]
+    if sys.stderr is not None:
+        handlers.append(logging.StreamHandler(sys.stderr))
+    for handler in handlers:
+        handler.setFormatter(fmt)
+        handler.addFilter(RedactSecrets())
+    logging.basicConfig(level=logging.INFO, handlers=handlers, force=True)
+    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)   # sin una línea por petición
+    return path
+
+
+# ---------------------------------------------------------------- prioridad (Windows)
+def boost_process_priority() -> None:
+    """Prioridad "superior a la normal": cuando la PC está ocupada, Windows atiende
+    antes a Winter Ecos y el audio no se entrecorta. No es "tiempo real" (eso podría
+    congelar el sistema si algo falla), solo un escalón por encima de los demás."""
+    if sys.platform != "win32" or psutil is None:
+        return
+    try:
+        psutil.Process().nice(psutil.ABOVE_NORMAL_PRIORITY_CLASS)
+        log.info("Prioridad del proceso: superior a la normal")
+    except (psutil.Error, OSError) as exc:
+        log.warning("No se pudo subir la prioridad del proceso: %s", exc)
+
+
+def register_pro_audio_thread():
+    """Registra el hilo actual en MMCSS ("Pro Audio"), el servicio de Windows que
+    garantiza tiempo de CPU a los programas de audio. Devuelve un handle para revertirlo."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        avrt = ctypes.WinDLL("avrt")
+        avrt.AvSetMmThreadCharacteristicsW.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_ulong)]
+        avrt.AvSetMmThreadCharacteristicsW.restype = ctypes.c_void_p
+        task_index = ctypes.c_ulong(0)
+        handle = avrt.AvSetMmThreadCharacteristicsW("Pro Audio", ctypes.byref(task_index))
+        if handle:
+            log.info("Hilo de captura registrado en MMCSS (Pro Audio)")
+            return handle
+        log.warning("MMCSS rechazó el registro del hilo de captura (error %s)", ctypes.get_last_error())
+    except (OSError, AttributeError) as exc:
+        log.warning("MMCSS no disponible: %s", exc)
+    return None
+
+
+def unregister_pro_audio_thread(handle) -> None:
+    if handle:
+        import ctypes
+        with suppress(OSError, AttributeError):
+            ctypes.WinDLL("avrt").AvRevertMmThreadCharacteristics(ctypes.c_void_p(handle))
+
+
+# ---------------------------------------------------------------- utilidades
 def new_pin() -> str:
     return f"{secrets.randbelow(10_000):04d}"
 
 
+def wav_header() -> bytes:
+    """Cabecera WAV con tamaño 'infinito': el navegador la reproduce como flujo en vivo."""
+    byte_rate = SAMPLE_RATE * CHANNELS * BITS // 8
+    block_align = CHANNELS * BITS // 8
+    unknown = 0xFFFFFFFF
+    return (b"RIFF" + struct.pack("<I", unknown) + b"WAVE"
+            + b"fmt " + struct.pack("<IHHIIHH", 16, 1, CHANNELS, SAMPLE_RATE,
+                                    byte_rate, block_align, BITS)
+            + b"data" + struct.pack("<I", unknown))
+
+
+def push_latest(queue: asyncio.Queue, item) -> None:
+    if queue.full():
+        queue.get_nowait()
+    queue.put_nowait(item)
+
+
+def take_batch(first, queue: asyncio.Queue, limit: int = 25):
+    """Une el paquete recibido con los que ya esperan en la cola: tras un atasco se
+    envía una sola vez en lugar de 25 envíos pequeños. En régimen normal no cambia nada.
+    Devuelve (datos, sentinela_encontrada)."""
+    if queue.empty():
+        return first, False
+    parts = [first]
+    while len(parts) < limit and not queue.empty():
+        item = queue.get_nowait()
+        if item is None:
+            return b"".join(parts), True
+        parts.append(item)
+    return b"".join(parts), False
+
+
+def drain(queue: asyncio.Queue) -> None:
+    while not queue.empty():
+        queue.get_nowait()
+
+
+def default_route_ip() -> str | None:
+    """IP de la interfaz por la que sale el tráfico (el connect UDP no envía nada)."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            return s.getsockname()[0]
+    except OSError:
+        return None
+
+
+_ip_cache: tuple[float, list[dict]] = (0.0, [])
+
+
+def ip_candidates() -> list[dict]:
+    """Igual que _scan_ip_candidates, pero con caché de 5 s: el panel pregunta cada segundo
+    y los adaptadores de red casi nunca cambian."""
+    global _ip_cache
+    now = time.monotonic()
+    if now - _ip_cache[0] > 5:
+        _ip_cache = (now, _scan_ip_candidates())
+    return _ip_cache[1]
+
+
+def _scan_ip_candidates() -> list[dict]:
+    """IPs IPv4 privadas de esta PC, la más probable primero."""
+    found: dict[str, str] = {}
+    if psutil is not None:
+        for name, addrs in psutil.net_if_addrs().items():
+            for addr in addrs:
+                if addr.family == socket.AF_INET:
+                    found.setdefault(addr.address, name)
+    else:
+        with suppress(OSError):
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                found.setdefault(info[4][0], "Adaptador")  # type: ignore
+    route = default_route_ip()
+    if route:
+        found.setdefault(route, "Adaptador")
+
+    result = []
+    for ip, name in found.items():
+        addr = ipaddress.ip_address(ip)
+        if addr.is_loopback or addr.is_link_local or not addr.is_private:
+            continue                                   # 127.x, 169.254.x (sin DHCP) o públicas
+        virtual = any(hint in name.lower() for hint in VIRTUAL_HINTS)
+        result.append({"ip": ip, "name": name, "virtual": virtual, "route": ip == route})
+    result.sort(key=lambda c: (not c["route"], c["virtual"], c["ip"]))
+    return result
+
+
+def bind_socket(start: int) -> socket.socket:
+    """Abre el primer puerto libre desde `start`. Se entrega el socket ya abierto a uvicorn:
+    así nadie puede ocupar el puerto entre la comprobación y el arranque."""
+    for port in range(start, start + PORT_ATTEMPTS):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if sys.platform == "win32":    # en Windows, SO_REUSEADDR permitiría "robar" el puerto
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("0.0.0.0", port))
+            sock.listen(128)
+            sock.setblocking(False)
+            return sock
+        except OSError:
+            sock.close()
+            log.warning("Puerto %s ocupado, probando el siguiente", port)
+    raise SystemExit(f"No hay puertos libres entre {start} y {start + PORT_ATTEMPTS - 1}.")
+
+
+# ---------------------------------------------------------------- visualizador
+class Spectrum:
+    """Convierte audio en VIZ_BANDS niveles 0-255 en escala logarítmica de frecuencia.
+
+    Guarda los paquetes tal cual y solo los procesa cada VIZ_EVERY. El ahorro grande
+    está fuera de esta clase: no se llama si ningún oyente mira el visualizador.
+    """
+
+    def __init__(self) -> None:
+        self.size = FRAMES_PER_CHUNK * VIZ_EVERY
+        self.window = np.hanning(self.size)
+        self.pending: list[bytes] = []
+        bin_hz = SAMPLE_RATE / self.size
+        edges = np.geomspace(40, 16_000, VIZ_BANDS + 1) / bin_hz
+        self.bands = [(int(lo), max(int(lo) + 1, int(np.ceil(hi))))
+                      for lo, hi in zip(edges[:-1], edges[1:])]
+
+    def reset(self) -> None:
+        self.pending.clear()
+
+    def feed(self, chunk: bytes) -> bytes | None:
+        self.pending.append(chunk)
+        if len(self.pending) < VIZ_EVERY:
+            return None
+        samples = np.frombuffer(b"".join(self.pending), dtype="<i2").reshape(-1, CHANNELS)
+        self.pending.clear()
+        signal = samples.mean(axis=1) / 32768.0
+        magnitude = np.abs(np.fft.rfft(signal * self.window)) * 2 / self.window.sum()
+        levels = np.array([magnitude[lo:hi].max() for lo, hi in self.bands])
+        db = 20 * np.log10(levels + 1e-9)
+        lo_db, hi_db = VIZ_DB_RANGE
+        scaled = np.clip((db - lo_db) / (hi_db - lo_db), 0, 1) * 255
+        return scaled.astype(np.uint8).tobytes()
+
+
 # ---------------------------------------------------------------- modelo
-@dataclass(eq=False)  # eq=False: se compara por identidad, cada oyente es único
+@dataclass(eq=False)
 class Listener:
     ip: str
+    name: str | None = None
+    device: str = ""
     id: str = field(default_factory=lambda: secrets.token_hex(3))
+    token: str = field(default_factory=lambda: secrets.token_urlsafe(24))
     since: datetime = field(default_factory=datetime.now)
+    mode: Mode = "music"
     close_code: int | None = None
-    queue: asyncio.Queue[bytes | str | None] = field(
-        default_factory=lambda: asyncio.Queue(maxsize=QUEUE_SIZE)
-    )
+    control: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=50))
+    audio: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=STREAM_QUEUE))
+    live: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=LIVE_QUEUE))
+    # "Generaciones": si llega una conexión nueva del mismo tipo, la anterior se retira
+    ws_gen: int = 0
+    stream_gen: int = 0
+    live_gen: int = 0
+    ws_connected: bool = False
+    stream_connected: bool = False
+    live_connected: bool = False
+    wants_viz: bool = True
+    last_seen: float = field(default_factory=time.monotonic)
 
-    def push(self, item: bytes | str | None) -> None:
-        if self.queue.full():  # oyente lento: se descarta lo más viejo
-            self.queue.get_nowait()
-        self.queue.put_nowait(item)
+    @property
+    def label(self) -> str:
+        return f"{self.name} ({self.ip})" if self.name else self.ip
+
+    @property
+    def has_audio(self) -> bool:
+        return self.stream_connected or self.live_connected
+
+    def close(self, code: int) -> None:
+        self.close_code = code
+        for queue in (self.control, self.audio, self.live):
+            push_latest(queue, None)       # sentinela: despierta a quien espera en la cola
+
+
+@dataclass
+class CaptureHealth:
+    device: str | None = None
+    error: str | None = None
+    retries: int = 0
+    last_chunk: float = 0.0
 
 
 class Broadcaster:
     """Estado de la transmisión y reparto de audio.
 
     Regla de concurrencia: todo lo que modifica este objeto se ejecuta en el
-    hilo del event loop. El hilo de captura solo llama a publish(), que delega.
-    Por eso no hacen falta locks.
+    hilo del event loop. El hilo de captura solo llama a publish() y report(),
+    que delegan con call_soon_threadsafe. Por eso no hacen falta locks.
     """
 
     def __init__(self) -> None:
         self.listeners: dict[str, Listener] = {}
+        self.tombstones: dict[str, tuple[int, float]] = {}
         self.state: State = "live"
         self.pin = new_pin()
+        self.capture = CaptureHealth()
+        self.spectrum = Spectrum()
+        self.last_signal: str | None = None
+        self.host_ip: str | None = None       # IP elegida en el panel (None = automática)
         self.loop: asyncio.AbstractEventLoop | None = None
 
-    # --- audio (llamado desde el hilo de captura)
+    # --- llamados desde el hilo de captura
     def publish(self, chunk: bytes) -> None:
         if self.loop is not None:
             self.loop.call_soon_threadsafe(self._fan_out, chunk)
 
+    def report(self, **changes) -> None:
+        if self.loop is not None:
+            self.loop.call_soon_threadsafe(self._apply_report, changes)
+
+    def _apply_report(self, changes: dict) -> None:
+        for name, value in changes.items():
+            setattr(self.capture, name, value)
+
+    # --- reparto (event loop)
     def _fan_out(self, chunk: bytes) -> None:
+        self.capture.last_chunk = time.monotonic()
         if self.state != "live":
             return
-        for listener in self.listeners.values():
-            listener.push(chunk)
-
-    # --- control (llamado desde el panel)
-    def set_state(self, state: State) -> None:
-        if state == self.state:
-            return
-        if self.state == "stopped" and state == "live":
-            self.pin = new_pin()  # cada nueva sesión invalida el PIN anterior
-        self.state = state
-        if state == "stopped":
-            for listener_id in list(self.listeners):
-                self.kick(listener_id, 4003)
+        # El espectro solo se calcula si algún oyente está mirando el visualizador.
+        if any(l.ws_connected and l.wants_viz for l in self.listeners.values()):
+            frame = self.spectrum.feed(chunk)
         else:
-            message = json.dumps({"state": state})
-            for listener in self.listeners.values():
-                listener.push(message)
+            frame = None
+            self.spectrum.reset()
+        for listener in self.listeners.values():
+            if listener.stream_connected:
+                push_latest(listener.audio, chunk)
+            if listener.live_connected:
+                push_latest(listener.live, chunk)
+            if (frame is not None and listener.ws_connected and listener.wants_viz
+                    and listener.control.qsize() < 4):
+                listener.control.put_nowait(frame)
+
+    def broadcast(self, message: dict) -> None:
+        text = json.dumps(message)
+        for listener in self.listeners.values():
+            push_latest(listener.control, text)
+
+    # --- sesiones
+    def by_token(self, token: str) -> Listener | None:
+        return next((l for l in self.listeners.values()
+                     if secrets.compare_digest(l.token, token)), None)
+
+    def remove(self, listener: Listener, code: int) -> None:
+        if self.listeners.pop(listener.id, None) is None:
+            return
+        listener.close(code)
+        self.tombstones[listener.token] = (code, time.monotonic())
+        log.info("[-] %s fuera: %s (%d/%d)", listener.label, CLOSE_REASONS.get(code, code),
+                 len(self.listeners), MAX_LISTENERS)
 
     def kick(self, listener_id: str, code: int = 4004) -> bool:
         listener = self.listeners.get(listener_id)
         if listener is None:
             return False
-        listener.close_code = code
-        listener.push(None)  # "sentinela": despierta al handler aunque no fluya audio
+        self.remove(listener, code)
         return True
+
+    def close_all(self, code: int) -> None:
+        for listener in list(self.listeners.values()):
+            self.remove(listener, code)
+
+    def maintain(self) -> None:
+        now = time.monotonic()
+        for listener in list(self.listeners.values()):
+            idle = not (listener.ws_connected or listener.has_audio)
+            if idle and now - listener.last_seen > SESSION_GRACE:
+                self.remove(listener, 4006)
+        self.tombstones = {t: v for t, v in self.tombstones.items() if now - v[1] < TOMBSTONE_TTL}
+        signal = self.capture_status()["status"]
+        if signal != self.last_signal:
+            self.last_signal = signal
+            self.broadcast({"signal": signal})
+
+    # --- control (panel)
+    def set_state(self, state: State) -> None:
+        if state == self.state:
+            return
+        if self.state == "stopped" and state == "live":
+            self.pin = new_pin()
+        self.state = state
+        log.info("Transmisión: %s", state)
+        if state == "stopped":
+            self.close_all(4003)
+        else:
+            self.broadcast({"state": state})
+
+    def capture_status(self) -> dict:
+        c = self.capture
+        if c.error:
+            status = "error"
+        elif time.monotonic() - c.last_chunk > NO_SIGNAL_AFTER:
+            status = "no_signal"
+        else:
+            status = "ok"
+        return {"status": status, "device": c.device, "error": c.error, "retries": c.retries}
+
+    def current_ip(self, candidates: list[dict] | None = None) -> str:
+        candidates = ip_candidates() if candidates is None else candidates
+        ips = [c["ip"] for c in candidates]
+        if self.host_ip in ips:
+            return self.host_ip  # type: ignore
+        return ips[0] if ips else "127.0.0.1"   # si la IP elegida desapareció, se vuelve a la mejor
 
 
 broadcaster = Broadcaster()
+CONFIG_PATH: Path | None = None
+uvicorn_server: uvicorn.Server | None = None     # para poder cerrarlo desde el panel
+
+
+class AttemptLimiter:
+    """Bloquea temporalmente a una IP que falla el PIN demasiadas veces (solo event loop)."""
+
+    def __init__(self, max_failures: int, window: float, lockout: float) -> None:
+        self.max_failures = max_failures
+        self.window = window
+        self.lockout = lockout
+        self._failures: dict[str, list[float]] = {}
+        self._blocked_until: dict[str, float] = {}
+
+    def retry_after(self, ip: str) -> float:
+        remaining = self._blocked_until.get(ip, 0.0) - time.monotonic()
+        if remaining <= 0:
+            self._blocked_until.pop(ip, None)
+            return 0.0
+        return remaining
+
+    def fail(self, ip: str) -> None:
+        now = time.monotonic()
+        recent = [t for t in self._failures.get(ip, []) if now - t < self.window]
+        recent.append(now)
+        if len(recent) >= self.max_failures:
+            self._blocked_until[ip] = now + self.lockout
+            self._failures.pop(ip, None)
+            log.warning("[seguridad] %s bloqueada %.0f s por fallar el PIN", ip, self.lockout)
+        else:
+            self._failures[ip] = recent
+
+    def success(self, ip: str) -> None:
+        self._failures.pop(ip, None)
+
+
+pin_limiter = AttemptLimiter(PIN_MAX_FAILURES, PIN_WINDOW, PIN_LOCKOUT)
 
 
 # ---------------------------------------------------------------- fuentes de audio
 def to_pcm16(frames: np.ndarray) -> bytes:
-    """float32 en [-1, 1] con forma (n, canales) -> bytes int16 little-endian intercalados."""
-    return (np.clip(frames, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+    """float en [-1, 1] -> int16 intercalado. Opera en el mismo arreglo (sin copias extra)."""
+    np.clip(frames, -1.0, 1.0, out=frames)
+    np.multiply(frames, 32767, out=frames)
+    return frames.astype("<i2").tobytes()
 
 
-def capture_loopback(publish, stop: threading.Event) -> None:
+# Contrato de toda fuente: source(publish, report, stop).
+def capture_loopback(publish, report, stop: threading.Event) -> None:
     # Se importa dentro del hilo: soundcard inicializa COM de Windows en el hilo que lo importa.
     import soundcard as sc
 
     speaker = sc.default_speaker()
     loopback = sc.get_microphone(id=str(speaker.name), include_loopback=True)
-    print(f"[captura] Dispositivo: {speaker.name}")
-    with loopback.recorder(
-        samplerate=SAMPLE_RATE, channels=CHANNELS, blocksize=FRAMES_PER_CHUNK
-    ) as rec:
+    with loopback.recorder(samplerate=SAMPLE_RATE, channels=CHANNELS,
+                           blocksize=FRAMES_PER_CHUNK) as rec:
+        log.info("[captura] Dispositivo: %s", speaker.name)
+        report(device=speaker.name, error=None)
+        chunks = 0
         while not stop.is_set():
             publish(to_pcm16(rec.record(numframes=FRAMES_PER_CHUNK)))
+            chunks += 1
+            if chunks % DEVICE_CHECK_EVERY == 0 and sc.default_speaker().id != speaker.id:
+                log.info("[captura] Cambió el dispositivo de salida predeterminado.")
+                return
 
 
-def capture_test_tone(publish, stop: threading.Event) -> None:
+def capture_test_tone(publish, report, stop: threading.Event) -> None:
+    """Tono que barre de 110 a 1760 Hz y late en volumen: sirve para ver el visualizador."""
+    report(device="Tono de prueba", error=None)
     t = 0
-    period = FRAMES_PER_CHUNK / SAMPLE_RATE
+    phase = 0.0
     next_tick = time.perf_counter()
     while not stop.is_set():
-        n = np.arange(t, t + FRAMES_PER_CHUNK)
-        wave = 0.2 * np.sin(2 * np.pi * 440 * n / SAMPLE_RATE)
+        n = np.arange(t, t + FRAMES_PER_CHUNK) / SAMPLE_RATE
+        freq = 110 * 2 ** (4 * (0.5 + 0.5 * np.sin(2 * np.pi * n / 8)))
+        phases = phase + 2 * np.pi * np.cumsum(freq) / SAMPLE_RATE
+        phase = phases[-1] % (2 * np.pi)
+        envelope = 0.12 + 0.1 * np.abs(np.sin(2 * np.pi * 1.5 * n))
+        wave = envelope * np.sin(phases)
         publish(to_pcm16(np.column_stack([wave, wave])))
         t += FRAMES_PER_CHUNK
-        next_tick += period  # reloj absoluto: evita la deriva
+        next_tick += CHUNK_SECONDS
         time.sleep(max(0.0, next_tick - time.perf_counter()))
 
 
-# ---------------------------------------------------------------- utilidades
-def lan_ip() -> str:
-    """IP de esta PC en la red local (el connect UDP no envía nada, solo elige la interfaz)."""
+def supervise(source, hub: Broadcaster, stop: threading.Event) -> None:
+    """Mantiene viva la captura: reinicia la fuente si termina y reintenta si falla."""
+    mmcss = register_pro_audio_thread()       # este hilo es el que más necesita la CPU a tiempo
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("10.255.255.255", 1))
-            return s.getsockname()[0]
-    except OSError:
-        return "127.0.0.1"
+        _supervise(source, hub, stop)
+    finally:
+        unregister_pro_audio_thread(mmcss)
 
 
-def listen_url() -> str:
-    return f"http://{lan_ip()}:{PORT}/?pin={broadcaster.pin}"
+def _supervise(source, hub: Broadcaster, stop: threading.Event) -> None:
+    delay = RETRY_MIN
+    failures = 0
+    while not stop.is_set():
+        started = time.monotonic()
+        try:
+            source(hub.publish, hub.report, stop)
+            error = None
+        except Exception as exc:   # frontera del supervisor: aquí sí se captura todo
+            error = f"{type(exc).__name__}: {exc}"
+            log.exception("[captura] La fuente falló")
+        if stop.is_set():
+            break
+        if time.monotonic() - started > HEALTHY_RUN:
+            delay, failures = RETRY_MIN, 0
+        if error is None:
+            continue
+        failures += 1
+        log.warning("[captura] Reintento #%d en %.0f s", failures, delay)
+        hub.report(device=None, error=error, retries=failures)
+        stop.wait(delay)
+        delay = min(delay * 2, RETRY_MAX)
+
+
+# ---------------------------------------------------------------- seguridad del panel
+def listen_url(ip: str | None = None) -> str:
+    return f"http://{ip or broadcaster.current_ip()}:{PORT}/?pin={broadcaster.pin}"
+
+
+def is_local_url(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        return parts.scheme == "http" and parts.hostname in LOCAL_NAMES and parts.port == PORT
+    except ValueError:
+        return False
 
 
 def only_host(request: Request) -> None:
-    """Dependencia: el panel solo responde a la propia PC anfitriona."""
+    """Dependencia del panel. Tres capas, cada una contra un ataque distinto:
+
+    1. IP de origen local       -> nadie de la red puede usar el panel.
+    2. Cabecera Host local      -> bloquea DNS rebinding.
+    3. Origin local en POST     -> bloquea CSRF.
+    """
     if request.client is None or request.client.host not in LOCALHOST:
         raise HTTPException(403, "El panel solo está disponible en la PC anfitriona.")
+    if not is_local_url(f"http://{request.headers.get('host', '')}"):
+        raise HTTPException(403, "Host no permitido.")
+    if request.method not in ("GET", "HEAD"):
+        if not is_local_url(request.headers.get("origin", "")):
+            raise HTTPException(403, "Origen no permitido.")
+
+
+def origin_ok(ws: WebSocket) -> bool:
+    origin = ws.headers.get("origin")
+    return not origin or urlsplit(origin).netloc == ws.headers.get("host")
 
 
 # ---------------------------------------------------------------- panel del anfitrión
-admin = APIRouter(dependencies=[Depends(only_host)])
+admin = APIRouter(dependencies=[Depends(only_host)])   # TODA ruta aquí queda protegida
 
 
 @admin.get("/admin")
@@ -193,20 +819,29 @@ async def admin_page():
 
 @admin.get("/api/status")
 async def status():
+    candidates = ip_candidates()
+    ip = broadcaster.current_ip(candidates)
     return {
         "state": broadcaster.state,
         "pin": broadcaster.pin,
-        "url": listen_url(),
+        "url": listen_url(ip),
+        "ip": ip,
+        "ips": candidates,
+        "port": PORT,
         "max": MAX_LISTENERS,
+        "config": str(CONFIG_PATH) if CONFIG_PATH else None,
+        "capture": broadcaster.capture_status(),
         "listeners": [
-            {"id": l.id, "ip": l.ip, "since": l.since.strftime("%H:%M:%S")}
+            {"id": l.id, "ip": l.ip, "name": l.name, "device": l.device,
+             "since": l.since.strftime("%H:%M:%S"), "mode": l.mode,
+             "audio": l.has_audio, "live": l.live_connected, "control": l.ws_connected}
             for l in broadcaster.listeners.values()
         ],
     }
 
 
 @admin.post("/api/state/{state}")
-async def change_state(state: State):  # FastAPI valida el Literal: otro valor -> 422
+async def change_state(state: State):
     broadcaster.set_state(state)
     return {"state": broadcaster.state}
 
@@ -218,113 +853,282 @@ async def kick(listener_id: str):
     return {"ok": True}
 
 
+@admin.post("/api/ip/{ip}")
+async def choose_ip(ip: str):
+    if ip != "auto" and ip not in {c["ip"] for c in ip_candidates()}:
+        raise HTTPException(400, "Esa IP no pertenece a esta PC.")   # nunca se acepta una IP arbitraria
+    broadcaster.host_ip = None if ip == "auto" else ip
+    log.info("IP para oyentes: %s", broadcaster.host_ip or "automática")
+    return {"ip": broadcaster.current_ip()}
+
+
+@admin.post("/api/shutdown")
+async def shutdown():
+    log.info("Cierre solicitado desde el panel")
+    broadcaster.close_all(4008)                  # avisar a los oyentes antes de salir
+    if uvicorn_server is not None:
+        asyncio.get_running_loop().call_later(0.5, setattr, uvicorn_server, "should_exit", True)
+    return {"ok": True}
+
+
 @admin.get("/api/qr.svg")
 async def qr_svg():
-    img = qrcode.make(
-        listen_url(), image_factory=qrcode.image.svg.SvgPathImage, box_size=10
-    )
+    img = qrcode.make(listen_url(), image_factory=qrcode.image.svg.SvgPathImage, box_size=10)
     buffer = io.BytesIO()
     img.save(buffer)
-    return Response(
-        buffer.getvalue(),
-        media_type="image/svg+xml",
-        headers={"Cache-Control": "no-store"},
-    )
+    return Response(buffer.getvalue(), media_type="image/svg+xml",
+                    headers={"Cache-Control": "no-store"})
 
 
 # ---------------------------------------------------------------- app
 def create_app(source, open_browser: bool) -> FastAPI:
     stop = threading.Event()
 
+    async def maintenance() -> None:
+        while True:
+            await asyncio.sleep(TICK)
+            broadcaster.maintain()
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         loop = asyncio.get_running_loop()
         broadcaster.loop = loop
-        threading.Thread(
-            target=source, args=(broadcaster.publish, stop), daemon=True, name="captura"
-        ).start()
+        threading.Thread(target=supervise, args=(source, broadcaster, stop),
+                         daemon=True, name="captura").start()
+        task = asyncio.create_task(maintenance())
         if open_browser:
             loop.call_later(0.5, webbrowser.open, f"http://localhost:{PORT}/admin")
         yield
         stop.set()
+        task.cancel()
 
     app = FastAPI(lifespan=lifespan)
     app.include_router(admin)
+    app.mount("/assets", StaticFiles(directory=STATIC / "assets"), name="assets")
 
     @app.get("/")
     async def listen_page():
         return FileResponse(STATIC / "listen.html")
 
-    @app.websocket("/ws")
-    async def ws_audio(ws: WebSocket, pin: str = ""):
-        await ws.accept()  # se acepta primero para poder cerrar con un código que el cliente entienda
+    # ------------------------------------------------ modo Música (HTTP)
+    @app.get("/stream")
+    async def stream(t: str = ""):
+        listener = broadcaster.by_token(t) if t else None
+        if listener is None:
+            raise HTTPException(403, "Sesión no válida.")
+        listener.stream_gen += 1
+        gen = listener.stream_gen
+        listener.stream_connected = True
+        drain(listener.audio)
 
-        async def reject(code: int) -> None:
-            await ws.close(code=code, reason=CLOSE_REASONS[code])
+        async def body():
+            try:
+                yield wav_header()
+                while listener.stream_gen == gen and listener.close_code is None:
+                    try:
+                        item = await asyncio.wait_for(listener.audio.get(), SILENCE_AFTER)
+                    except TimeoutError:
+                        item = SILENCE
+                    if item is None:
+                        break
+                    data, ended = take_batch(item, listener.audio)
+                    yield data
+                    if ended:
+                        break
+            finally:
+                if listener.stream_gen == gen:
+                    listener.stream_connected = False
+                    listener.last_seen = time.monotonic()
 
-        if broadcaster.state == "stopped":
-            return await reject(4003)
-        if not secrets.compare_digest(pin.encode(), broadcaster.pin.encode()):
-            return await reject(4001)
-        if len(broadcaster.listeners) >= MAX_LISTENERS:
-            return await reject(4002)
+        return StreamingResponse(body(), media_type="audio/wav", headers={
+            "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
-        listener = Listener(ip=ws.client.host if ws.client else "?")
-        broadcaster.listeners[listener.id] = listener
-        print(
-            f"[+] {listener.ip} conectado ({len(broadcaster.listeners)}/{MAX_LISTENERS})"
-        )
+    # ------------------------------------------------ modo Video (WebSocket de audio)
+    @app.websocket("/live")
+    async def live(ws: WebSocket, t: str = ""):
+        await ws.accept()
+        if not origin_ok(ws):
+            return await ws.close(code=1008, reason="Origen no permitido")
+        listener = broadcaster.by_token(t) if t else None
+        if listener is None:
+            code, _ = broadcaster.tombstones.get(t, (4006, 0.0))
+            return await ws.close(code=code, reason=CLOSE_REASONS[code])
+        listener.live_gen += 1
+        gen = listener.live_gen
+        listener.live_connected = True
+        drain(listener.live)
         try:
-            await ws.send_text(
-                json.dumps(
-                    {
-                        "sampleRate": SAMPLE_RATE,
-                        "channels": CHANNELS,
-                        "state": broadcaster.state,
-                    }
-                )
-            )
-            while True:
-                item = await listener.queue.get()
-                if listener.close_code is not None:
-                    await reject(listener.close_code)
+            while listener.live_gen == gen and listener.close_code is None:
+                item = await listener.live.get()
+                if item is None:
                     break
-                if isinstance(item, bytes):
-                    await ws.send_bytes(item)
-                elif isinstance(item, str):
-                    await ws.send_text(item)
+                data, ended = take_batch(item, listener.live)
+                await ws.send_bytes(data)
+                if ended:
+                    break
+            if listener.close_code is not None:
+                await ws.close(code=listener.close_code, reason=CLOSE_REASONS[listener.close_code])
         except (WebSocketDisconnect, OSError, RuntimeError):
             pass
         finally:
-            broadcaster.listeners.pop(listener.id, None)
-            print(
-                f"[-] {listener.ip} desconectado ({len(broadcaster.listeners)}/{MAX_LISTENERS})"
-            )
+            if listener.live_gen == gen:
+                listener.live_connected = False
+                listener.last_seen = time.monotonic()
+
+    @app.post("/leave")
+    async def leave(request: Request):
+        token = (await request.body()).decode(errors="ignore")[:64]
+        listener = broadcaster.by_token(token) if token else None
+        if listener is not None:
+            broadcaster.remove(listener, 4006)
+        return Response(status_code=204)
+
+    # ------------------------------------------------ control (WebSocket)
+    @app.websocket("/ws")
+    async def ws_control(ws: WebSocket, pin: str = "", t: str = "", name: str = ""):
+        await ws.accept()
+
+        async def reject(code: int, reason: str | None = None) -> None:
+            await ws.close(code=code, reason=reason or CLOSE_REASONS[code])
+
+        ip = ws.client.host if ws.client else "?"
+        if not origin_ok(ws):
+            return await reject(1008, "Origen no permitido")
+
+        if t:
+            listener = broadcaster.by_token(t)
+            if listener is None:
+                code, _ = broadcaster.tombstones.get(t, (4006, 0.0))
+                return await reject(code)
+        else:
+            if broadcaster.state == "stopped":
+                return await reject(4003)
+            if wait := pin_limiter.retry_after(ip):
+                return await reject(4005, f"Demasiados intentos. Espera {wait:.0f} s.")
+            if not secrets.compare_digest(pin.encode(), broadcaster.pin.encode()):
+                pin_limiter.fail(ip)
+                return await reject(4001)
+            pin_limiter.success(ip)
+            if len(broadcaster.listeners) >= MAX_LISTENERS:
+                return await reject(4002)
+            listener = Listener(ip=ip, name=clean_name(name[:200]),
+                                device=describe_device(ws.headers.get("user-agent", "")))
+            broadcaster.listeners[listener.id] = listener
+            log.info("[+] %s conectado · %s (%d/%d)", listener.label, listener.device,
+                     len(broadcaster.listeners), MAX_LISTENERS)
+
+        listener.ws_gen += 1
+        gen = listener.ws_gen
+        listener.ws_connected = True
+        listener.wants_viz = True
+        previous = listener.control
+        listener.control = queue = asyncio.Queue(maxsize=50)
+        push_latest(previous, None)
+
+        async def sender() -> None:
+            await ws.send_text(json.dumps({
+                "token": listener.token,
+                "state": broadcaster.state,
+                "signal": broadcaster.capture_status()["status"],
+                "sampleRate": SAMPLE_RATE, "channels": CHANNELS, "bits": BITS,
+                "bands": VIZ_BANDS,
+                "name": listener.name,
+                "tuning": tuning(),
+            }))
+            while listener.ws_gen == gen:
+                item = await queue.get()
+                if item is None:
+                    break
+                if isinstance(item, bytes):
+                    await ws.send_bytes(item)
+                else:
+                    await ws.send_text(item)
+
+        async def receiver() -> None:
+            while True:
+                message = await ws.receive_json()
+                if not isinstance(message, dict):
+                    continue
+                if isinstance(message.get("viz"), bool):
+                    listener.wants_viz = message["viz"]
+                if message.get("mode") in ("video", "music"):    # lista blanca de valores
+                    listener.mode = message["mode"]
+
+        tasks = [asyncio.create_task(sender()), asyncio.create_task(receiver())]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            with suppress(Exception):
+                if listener.close_code is not None:
+                    await reject(listener.close_code)
+                elif listener.ws_gen != gen:
+                    await ws.close(code=1000, reason="Reemplazada por una conexión nueva")
+        except (WebSocketDisconnect, OSError, RuntimeError):
+            pass
+        finally:
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
+                with suppress(BaseException):
+                    await task
+            if listener.ws_gen == gen:
+                listener.ws_connected = False
+                listener.last_seen = time.monotonic()
 
     return app
 
 
-if __name__ == "__main__":
+def main() -> None:
+    global PORT, uvicorn_server, CONFIG_PATH
     parser = argparse.ArgumentParser(description="Winter Ecos")
-    parser.add_argument(
-        "--test-tone", action="store_true", help="emitir un tono de prueba"
-    )
+    parser.add_argument("--test-tone", action="store_true", help="emitir un tono de prueba")
     parser.add_argument("--no-browser", action="store_true", help="no abrir el panel")
+    parser.add_argument("--port", type=int, help="puerto inicial (sobrescribe config.toml)")
+    parser.add_argument("--max-listeners", type=int, help="máximo de oyentes (1 a 50)")
+    parser.add_argument("--config", type=Path, help="ruta de un config.toml alternativo")
     args = parser.parse_args()
 
-    for page in ("listen.html", "admin.html"):
+    log_path = setup_logging()
+    CONFIG_PATH = args.config or log_dir() / "config.toml"
+    settings = load_settings(CONFIG_PATH)  # type: ignore
+    if args.port is not None:
+        settings.port = args.port
+    if args.max_listeners is not None:
+        if 1 <= args.max_listeners <= 50:
+            settings.max_listeners = args.max_listeners
+        else:
+            log.warning("--max-listeners %s fuera de rango (1 a 50): se ignora", args.max_listeners)
+    if args.no_browser:
+        settings.open_browser = False
+    apply_settings(settings)
+    for page in ("listen.html", "admin.html", "assets/theme.css"):
         if not (STATIC / page).is_file():
+            log.error("Falta %s", STATIC / page)
             raise SystemExit(f"Falta {STATIC / page}. Revisa la carpeta static/.")
 
+    boost_process_priority()
+    sock = bind_socket(settings.port)
+    PORT = sock.getsockname()[1]
     source = capture_test_tone if args.test_tone else capture_loopback
-    print("=" * 50)
-    print(f"  Panel:    http://localhost:{PORT}/admin")
-    print(f"  Oyentes:  http://{lan_ip()}:{PORT}")
-    print(f"  PIN:      {broadcaster.pin}")
-    print("=" * 50)
-    uvicorn.run(
-        create_app(source, not args.no_browser),
-        host="0.0.0.0",
-        port=PORT,
-        log_level="warning",
+
+    log.info("=" * 50)
+    log.info("Winter Ecos iniciado")
+    log.info("Panel:    http://localhost:%d/admin", PORT)
+    log.info("Oyentes:  %s", listen_url())
+    log.info("Registros: %s", log_path)
+    log.info("Configuración: %s | máx. %d oyentes | reservas: música %.1f s, video %.1f s",
+             CONFIG_PATH, MAX_LISTENERS, settings.music_reserve, settings.video_reserve)
+    log.info("=" * 50)
+
+    config = uvicorn.Config(
+        create_app(source, settings.open_browser),
+        log_config=None,              # uvicorn usa nuestro logging (no toca sys.stderr)
+        ws_per_message_deflate=False, # comprimir PCM casi no reduce bytes y gasta mucha CPU
+        timeout_graceful_shutdown=3,  # los flujos de audio no deben bloquear el cierre
     )
+    uvicorn_server = uvicorn.Server(config)
+    uvicorn_server.run(sockets=[sock])
+    log.info("Winter Ecos cerrado")
+
+
+if __name__ == "__main__":
+    main()

@@ -4,3 +4,4 @@ websockets
 numpy
 soundcard
 qrcode
+psutil
