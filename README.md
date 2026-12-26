@@ -169,6 +169,6 @@ dist/
 
 ## Créditos y licencia
 
-Creado por **Jean Pierre Ramírez Tomalá (Winter)** · Ingeniería de Software, UPSE.
+Creado por **Winter**.
 
 Distribuido bajo la [licencia MIT](packaging/LICENCIA.txt). Incluye la fuente [Inter](https://rsms.me/inter/) (SIL Open Font License 1.1) y bibliotecas de código abierto: FastAPI, uvicorn, websockets, NumPy, SoundCard, qrcode y psutil.
