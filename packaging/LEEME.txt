@@ -1,4 +1,4 @@
-﻿WINTER ECOS 1.0
+﻿WINTER ECOS 1.1
 Comparte en vivo el audio de tu PC con los teléfonos y computadoras de tu red local.
 =====================================================================================
 
@@ -33,10 +33,15 @@ SI ALGO NO FUNCIONA
       "Permitir que una aplicación..." > activa Winter Ecos en "Privada".
     * Si tu red de Windows está como "Pública", cámbiala a "Privada"
       (Configuración > Red e Internet > tu red).
+- El panel dice "Esta PC no tiene ninguna salida de audio activa": conecta parlantes,
+  audífonos o un monitor con HDMI, o instala el cable virtual gratuito VB-CABLE
+  (https://vb-audio.com/Cable/). Winter Ecos lo detecta solo, sin reiniciarlo.
 - El audio se corta con la pantalla del teléfono apagada: el reproductor muestra
   una guía para quitar el ahorro de batería al navegador.
-- Windows muestra "Windows protegió su PC" al instalar: pasa con programas nuevos
-  sin firma digital. Pulsa "Más información" > "Ejecutar de todas formas".
+- Windows muestra "Windows protegió su PC" al instalar: no es un virus detectado;
+  pasa con programas nuevos sin firma digital. Pulsa "Más información" >
+  "Ejecutar de todas formas". Descárgalo solo desde la página oficial de Releases
+  y comprueba su huella SHA-256 con SHA256SUMS.txt (ver README).
 
 ARCHIVOS
 --------

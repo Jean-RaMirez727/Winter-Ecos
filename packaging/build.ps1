@@ -1,17 +1,20 @@
 ﻿# Construye Winter Ecos para Windows:
 #   dist\WinterEcos\WinterEcos.exe            (carpeta lista para usar)
-#   dist\WinterEcos-portable-1.0.0.zip        (versión portátil, sin instalar)
-#   dist\WinterEcos-Instalador-1.0.0.exe      (instalador, si Inno Setup 7 o 6 está instalado)
+#   dist\WinterEcos-portable-1.1.0.zip        (versión portátil, sin instalar)
+#   dist\SHA256SUMS.txt                        (huellas para verificar las descargas)
+#   dist\WinterEcos-Instalador-1.1.0.exe      (instalador, si Inno Setup 7 o 6 está instalado)
 #
 # Uso: doble clic en build.bat (o:  powershell -ExecutionPolicy Bypass -File packaging\build.ps1)
 
 $ErrorActionPreference = "Stop"
-$Version = "1.0.0"
+$Version = "1.1.0"
 $Root = Split-Path $PSScriptRoot -Parent
 Set-Location $Root
 
 function Paso($texto) { Write-Host ""; Write-Host "==> $texto" -ForegroundColor Cyan }
 function Falla($texto) { Write-Host ""; Write-Host "ERROR: $texto" -ForegroundColor Red; exit 1 }
+
+Write-Host "Winter Ecos $Version" -ForegroundColor Cyan
 
 Paso "Comprobando Python"
 $python = Get-Command python -ErrorAction SilentlyContinue
@@ -90,7 +93,17 @@ if ($iscc) {
     $installer = $null
 }
 
+Paso "Calculando huellas SHA-256 (para publicarlas en el release)"
+$sums = Join-Path $Root "dist\SHA256SUMS.txt"
+$paraHash = @($zip) + @($installer | Where-Object { $_ })
+$paraHash | ForEach-Object {
+    $h = (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower()
+    "$h  $(Split-Path $_ -Leaf)"
+} | Set-Content -Path $sums -Encoding ascii
+Get-Content $sums | ForEach-Object { Write-Host $_ }
+
 Paso "Listo"
 Write-Host "Ejecutable:  $exe" -ForegroundColor Green
 Write-Host "Portátil:    $zip" -ForegroundColor Green
 if ($installer) { Write-Host "Instalador:  $installer" -ForegroundColor Green }
+Write-Host "Huellas:     $sums" -ForegroundColor Green

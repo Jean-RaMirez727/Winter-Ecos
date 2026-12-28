@@ -7,7 +7,7 @@
 ; Archivos de programa es de solo lectura para el programa, y así debe ser.
 
 #define AppName "Winter Ecos"
-#define AppVersion "1.0.0"
+#define AppVersion "1.1.0"
 #define AppExe "WinterEcos.exe"
 #define FirewallRule "Winter Ecos"
 

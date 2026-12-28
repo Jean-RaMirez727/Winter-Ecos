@@ -1,4 +1,4 @@
-r"""Winter Ecos 1.0 — transmite el audio de la PC a navegadores de la red local.
+r"""Winter Ecos 1.1 — transmite el audio de la PC a navegadores de la red local.
 
 Canales de cada oyente:
     WebSocket /ws       -> control: autenticación, estado, visualizador, modo elegido.
