@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/versión-1.0.0-7DD3FC?style=flat-square" alt="Versión 1.0.0">
+  <img src="https://img.shields.io/badge/versión-1.1.0-7DD3FC?style=flat-square" alt="Versión 1.1.0">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-38BDF8?style=flat-square" alt="Windows 10 y 11">
   <img src="https://img.shields.io/badge/Python-3.11%2B-5EEAD4?style=flat-square" alt="Python 3.11 o superior">
   <img src="https://img.shields.io/badge/licencia-MIT-8FA9BF?style=flat-square" alt="Licencia MIT">
@@ -42,6 +42,7 @@ Winter Ecos convierte tu PC en un **"parlante" para la red local**. Lo que suena
 - **Panel del anfitrión**: PIN, QR, iniciar/pausar/detener, lista de oyentes con nombre y dispositivo, expulsar, elección de la red (útil con VirtualBox o VPN) y cierre del servidor.
 - **Reproductor web** responsivo (móvil, tableta y escritorio) con visualizador de espectro en vivo, volumen, atajos de teclado (Espacio, M), Media Session (controles en la pantalla de bloqueo) y reconexión automática.
 - **Resiliencia**: la captura se reinicia sola si falla o cambia el dispositivo de salida; el búfer se adapta a la red y se resincroniza con fundidos limpios.
+- **PCs sin parlantes**: si Windows no tiene ninguna salida de audio, el panel lo explica y ofrece la solución (incluido el cable virtual [VB-CABLE](https://vb-audio.com/Cable/)); al aparecer una salida, la captura arranca sola. Con varias salidas, el panel permite elegir cuál capturar. Estas opciones solo se muestran cuando hacen falta.
 - **Instalador de Windows** con acceso directo, menú Inicio, desinstalación y regla de firewall solo para redes privadas.
 
 ## Cómo funciona
@@ -83,12 +84,31 @@ Pensada desde el diseño, no añadida al final:
 
 ## Instalación (usuarios)
 
-1. Descarga `WinterEcos-Instalador-1.0.0.exe` desde [Releases](../../releases).
+1. Descarga `WinterEcos-Instalador-1.1.0.exe` desde [Releases](../../releases).
 2. Ejecútalo y sigue el asistente (*Siguiente* → *Acepto* → *Instalar*).
 3. Abre **Winter Ecos** desde el escritorio: se abre el panel en el navegador.
 4. En el teléfono, conectado a la misma Wi-Fi, escanea el QR.
 
-> Windows puede mostrar "Windows protegió su PC" porque el instalador no tiene firma digital: *Más información* → *Ejecutar de todas formas*.
+### Aviso "Windows protegió su PC"
+
+Al abrir el instalador, Microsoft Defender SmartScreen puede mostrar este aviso. **No significa que se haya detectado algo malicioso**: el instalador no tiene firma digital y, al ser un programa nuevo, Windows todavía no lo conoce. Cada versión nueva parte sin reputación, así que el aviso puede reaparecer en cada release.
+
+Para continuar:
+
+1. Pulsa **Más información**.
+2. Pulsa **Ejecutar de todas formas**.
+
+Alternativa: clic derecho en el archivo → **Propiedades** → marca **Desbloquear** → **Aceptar**.
+
+**Antes de hacerlo, verifica que el archivo es el original.** Cada release publica la huella SHA-256 de sus archivos. En PowerShell:
+
+```powershell
+Get-FileHash .\WinterEcos-Instalador-1.1.0.exe -Algorithm SHA256
+```
+
+El resultado debe coincidir (sin importar mayúsculas) con el de `SHA256SUMS.txt` en la página del release. Si no coincide, **no lo ejecutes**: el archivo fue modificado o la descarga está dañada. Descarga Winter Ecos solo desde la página de [Releases](../../releases) de este repositorio.
+
+> Nunca desactives SmartScreen para instalar un programa: el aviso protege contra archivos de origen desconocido.
 
 ## Desarrollo
 
@@ -136,8 +156,9 @@ El script crea su propio entorno, construye con PyInstaller (modo carpeta, sin U
 ```
 dist/
 ├── WinterEcos/WinterEcos.exe          # programa listo para usar
-├── WinterEcos-portable-1.0.0.zip      # versión portátil
-└── WinterEcos-Instalador-1.0.0.exe    # instalador (si Inno Setup está instalado)
+├── WinterEcos-portable-1.1.0.zip      # versión portátil
+├── WinterEcos-Instalador-1.1.0.exe    # instalador (si Inno Setup está instalado)
+└── SHA256SUMS.txt                     # huellas SHA-256 para el release
 ```
 
 ## Estructura del proyecto
@@ -169,6 +190,6 @@ dist/
 
 ## Créditos y licencia
 
-Creado por **Winter**.
+Creado por **Jean Pierre Ramírez Tomalá (Winter)** · Ingeniería de Software, UPSE.
 
 Distribuido bajo la [licencia MIT](packaging/LICENCIA.txt). Incluye la fuente [Inter](https://rsms.me/inter/) (SIL Open Font License 1.1) y bibliotecas de código abierto: FastAPI, uvicorn, websockets, NumPy, SoundCard, qrcode y psutil.
