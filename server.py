@@ -55,7 +55,7 @@ except ImportError:         # pragma: no cover
 
 log = logging.getLogger("ecos")
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 # Empaquetado con PyInstaller, los archivos de datos viven en sys._MEIPASS, no junto a server.py.
 FROZEN = getattr(sys, "frozen", False)
 BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
@@ -106,6 +106,8 @@ PIN_LOCKOUT = 60.0
 # Supervisor de captura
 RETRY_MIN = 1.0
 RETRY_MAX = 10.0
+RETRY_NO_DEVICE = 3.0       # sin salida de audio: se revisa seguido para detectarla en cuanto aparezca
+VIRTUAL_CABLE_URL = "https://vb-audio.com/Cable/"
 HEALTHY_RUN = 5.0
 NO_SIGNAL_AFTER = 2.0
 DEVICE_CHECK_EVERY = 50
@@ -586,8 +588,10 @@ class Listener:
 class CaptureHealth:
     device: str | None = None
     error: str | None = None
+    error_kind: str | None = None       # "no_device" (no hay salida de audio) o "error" (otro fallo)
     retries: int = 0
     last_chunk: float = 0.0
+    outputs: list = field(default_factory=list)   # [{"id", "name"}] salidas de audio de Windows
 
 
 class Broadcaster:
@@ -607,6 +611,9 @@ class Broadcaster:
         self.spectrum = Spectrum()
         self.last_signal: str | None = None
         self.host_ip: str | None = None       # IP elegida en el panel (None = automática)
+        # Salida a capturar elegida en el panel (None = la predeterminada de Windows).
+        # Solo la escribe el event loop; el hilo de captura solo la lee (lectura atómica).
+        self.preferred_output: str | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
 
     # --- llamados desde el hilo de captura
@@ -704,7 +711,9 @@ class Broadcaster:
             status = "no_signal"
         else:
             status = "ok"
-        return {"status": status, "device": c.device, "error": c.error, "retries": c.retries}
+        return {"status": status, "device": c.device, "error": c.error, "retries": c.retries,
+                "kind": c.error_kind, "outputs": c.outputs, "preferred": self.preferred_output,
+                "help_url": VIRTUAL_CABLE_URL if c.error_kind == "no_device" else None}
 
     def current_ip(self, candidates: list[dict] | None = None) -> str:
         candidates = ip_candidates() if candidates is None else candidates
@@ -763,22 +772,77 @@ def to_pcm16(frames: np.ndarray) -> bytes:
 
 
 # Contrato de toda fuente: source(publish, report, stop).
-def capture_loopback(publish, report, stop: threading.Event) -> None:
+class NoOutputDevice(RuntimeError):
+    """Windows no tiene ninguna salida de audio activa: no hay nada que capturar."""
+
+
+def list_outputs(sc) -> list:
+    try:
+        return list(sc.all_speakers())
+    except Exception:                       # p. ej. el servicio de audio de Windows reiniciándose
+        return []
+
+
+def default_output(sc):
+    """La salida predeterminada de Windows, o None si no hay (error 0x80070490)."""
+    try:
+        return sc.default_speaker()
+    except Exception:
+        return None
+
+
+def pick_output(sc, outputs: list, preferred: str | None):
+    """Salida a capturar: la elegida en el panel si sigue existiendo; si no, la
+    predeterminada; y si Windows no tiene predeterminada, la primera disponible."""
+    if preferred:
+        for speaker in outputs:
+            if speaker.id == preferred:
+                return speaker
+    default = default_output(sc)
+    if default is not None and any(s.id == default.id for s in outputs):
+        return default
+    return outputs[0] if outputs else None
+
+
+def capture_loopback(publish, report, stop: threading.Event, hub=None) -> None:
     # Se importa dentro del hilo: soundcard inicializa COM de Windows en el hilo que lo importa.
     import soundcard as sc
 
-    speaker = sc.default_speaker()
-    loopback = sc.get_microphone(id=str(speaker.name), include_loopback=True)
+    preferred = hub.preferred_output if hub else None
+    outputs = list_outputs(sc)
+    report(outputs=[{"id": s.id, "name": s.name} for s in outputs])
+    speaker = pick_output(sc, outputs, preferred)
+    if speaker is None:
+        raise NoOutputDevice("Esta PC no tiene ninguna salida de audio activa")
+
+    try:   # por id es exacto (dos salidas pueden llamarse igual); el nombre queda de respaldo
+        loopback = sc.get_microphone(id=str(speaker.id), include_loopback=True)
+    except IndexError:
+        loopback = sc.get_microphone(id=str(speaker.name), include_loopback=True)
     with loopback.recorder(samplerate=SAMPLE_RATE, channels=CHANNELS,
                            blocksize=FRAMES_PER_CHUNK) as rec:
         log.info("[captura] Dispositivo: %s", speaker.name)
-        report(device=speaker.name, error=None)
+        report(device=speaker.name, error=None, error_kind=None)
+        known = {s.id for s in outputs}
         chunks = 0
         while not stop.is_set():
             publish(to_pcm16(rec.record(numframes=FRAMES_PER_CHUNK)))
             chunks += 1
-            if chunks % DEVICE_CHECK_EVERY == 0 and sc.default_speaker().id != speaker.id:
-                log.info("[captura] Cambió el dispositivo de salida predeterminado.")
+            if chunks % DEVICE_CHECK_EVERY:
+                continue
+            # Cada ~1 s: ¿cambiaron las salidas, la elección del panel o la predeterminada?
+            outputs = list_outputs(sc)
+            if {s.id for s in outputs} != known:
+                known = {s.id for s in outputs}
+                report(outputs=[{"id": s.id, "name": s.name} for s in outputs])
+                log.info("[captura] Cambió la lista de salidas de audio (%d)", len(outputs))
+            current_pref = hub.preferred_output if hub else None
+            if current_pref != preferred:
+                log.info("[captura] Se eligió otra salida en el panel")
+                return
+            target = pick_output(sc, outputs, preferred)
+            if target is None or target.id != speaker.id:
+                log.info("[captura] Cambió la salida a capturar")
                 return
 
 
@@ -815,11 +879,21 @@ def _supervise(source, hub: Broadcaster, stop: threading.Event) -> None:
     failures = 0
     while not stop.is_set():
         started = time.monotonic()
+        kind = None
         try:
-            source(hub.publish, hub.report, stop)
+            if source is capture_loopback:
+                source(hub.publish, hub.report, stop, hub)
+            else:
+                source(hub.publish, hub.report, stop)
             error = None
+        except NoOutputDevice as exc:
+            error, kind = str(exc), "no_device"
+            if failures == 0:                       # una sola vez: no llenar el registro
+                log.warning("[captura] %s. Esperando a que aparezca una.", exc)
         except Exception as exc:   # frontera del supervisor: aquí sí se captura todo
-            error = f"{type(exc).__name__}: {exc}"
+            error, kind = f"{type(exc).__name__}: {exc}", "error"
+            if "0x80070490" in error:               # "elemento no encontrado": el dispositivo desapareció
+                kind = "no_device"
             log.exception("[captura] La fuente falló")
         if stop.is_set():
             break
@@ -828,10 +902,14 @@ def _supervise(source, hub: Broadcaster, stop: threading.Event) -> None:
         if error is None:
             continue
         failures += 1
-        log.warning("[captura] Reintento #%d en %.0f s", failures, delay)
-        hub.report(device=None, error=error, retries=failures)
+        if kind == "no_device":
+            delay = RETRY_NO_DEVICE                 # revisar seguido: se resuelve instalando o conectando algo
+        else:
+            log.warning("[captura] Reintento #%d en %.0f s", failures, delay)
+        hub.report(device=None, error=error, error_kind=kind, retries=failures)
         stop.wait(delay)
-        delay = min(delay * 2, RETRY_MAX)
+        if kind != "no_device":
+            delay = min(delay * 2, RETRY_MAX)
 
 
 # ---------------------------------------------------------------- seguridad del panel
@@ -920,6 +998,21 @@ async def choose_ip(ip: str):
     broadcaster.host_ip = None if ip == "auto" else ip
     log.info("IP para oyentes: %s", broadcaster.host_ip or "automática")
     return {"ip": broadcaster.current_ip()}
+
+
+@admin.post("/api/output")
+async def choose_output(request: Request):
+    """Elegir qué salida de audio capturar. El id va en el cuerpo (contiene llaves y puntos)."""
+    try:
+        body = await request.json()
+        output_id = body.get("id") if isinstance(body, dict) else None
+    except ValueError:
+        output_id = None
+    if output_id != "auto" and output_id not in {o["id"] for o in broadcaster.capture.outputs}:
+        raise HTTPException(400, "Esa salida de audio no existe en esta PC.")   # lista blanca
+    broadcaster.preferred_output = None if output_id == "auto" else output_id
+    log.info("Salida a capturar: %s", output_id)
+    return {"ok": True}
 
 
 @admin.post("/api/shutdown")

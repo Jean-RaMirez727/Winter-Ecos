@@ -26,7 +26,15 @@
   .badge.paused { color: var(--warn); }
   .badge.stopped { color: var(--err); }
 
+  .capture-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 2rem; }
   .capture { margin: 0; font-size: .9rem; color: var(--muted); }
+  select.output { width: auto; max-width: 45%; padding: .35rem .5rem; font-size: .82rem; }
+  .help { border-color: var(--warn); }
+  .help h2 { margin: 0 0 .6rem; font-size: 1rem; color: var(--warn); font-weight: 600; }
+  .help p { margin: 0 0 .6rem; font-size: .9rem; line-height: 1.5; color: var(--muted); }
+  .help ol { margin: 0 0 .6rem; padding-left: 1.3rem; display: grid; gap: .35rem; font-size: .9rem; line-height: 1.45; }
+  .help b { color: var(--text); }
+  .help a { color: var(--accent); }
   .capture::before { content: "● "; }
   .capture.ok::before { color: var(--ok); }
   .capture.no_signal { color: var(--warn); }
@@ -82,7 +90,25 @@
     <h1>Winter <span>Ecos</span></h1>
     <span id="badge" class="badge">…</span>
   </header>
-  <p id="capture" class="full capture"></p>
+  <div class="full capture-row">
+    <p id="capture" class="capture"></p>
+    <!-- Solo aparece si hay más de una salida de audio para elegir -->
+    <select id="output" class="output hidden" aria-label="Salida de audio a capturar"></select>
+  </div>
+
+  <!-- Solo aparece si Windows no tiene ninguna salida de audio: explica cómo resolverlo -->
+  <section id="no-audio" class="card full help hidden" role="alert">
+    <h2>Esta PC no tiene ninguna salida de audio activa</h2>
+    <p>Windows necesita una salida de audio para que exista sonido que capturar. Cualquiera de estas opciones lo resuelve:</p>
+    <ol>
+      <li><b>Conecta</b> parlantes, audífonos o un monitor con audio por HDMI.</li>
+      <li><b>Activa</b> una salida desactivada en Configuración → Sistema → Sonido.</li>
+      <li><b>Sin parlantes:</b> instala el cable de audio virtual gratuito
+        <a id="cable-link" target="_blank" rel="noopener noreferrer">VB-CABLE</a>.
+        Si no aparece después de instalarlo, reinicia la PC.</li>
+    </ol>
+    <p class="hint">Winter Ecos la detectará solo en unos segundos, sin reiniciarlo.</p>
+  </section>
 
   <section class="card">
     <span class="label">Acceso para oyentes</span>
@@ -133,23 +159,37 @@ const $ = (id) => document.getElementById(id);
 const LABELS = { live: "En vivo", paused: "En pausa", stopped: "Detenido" };
 let lastPin = null;
 
-async function api(path, method = "GET") {
-  const res = await fetch(path, { method });
+async function api(path, method = "GET", body) {
+  const options = { method };
+  if (body !== undefined) {
+    options.headers = { "Content-Type": "application/json" };
+    options.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, options);
   if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
   return res.json();
 }
 
 function render(s) {
-  $("badge").textContent = LABELS[s.state];
-  $("badge").className = `badge ${s.state}`;
+  // "En vivo" solo si de verdad hay audio: si la captura falla, el indicador lo advierte.
+  const capturing = s.capture.status === "ok";
+  const live = s.state === "live";
+  $("badge").textContent = live && !capturing ? "En vivo · sin audio" : LABELS[s.state];
+  $("badge").className = `badge ${live && !capturing ? "paused" : s.state}`;
 
   const c = s.capture;
-  $("capture").className = `full capture ${c.status}`;
-  $("capture").textContent = {
-    ok: `Capturando: ${c.device}`,
-    no_signal: `Sin señal de audio${c.device ? ` en ${c.device}` : ""}. ¿Está sonando algo en la PC?`,
-    error: `Error de captura: ${c.error}. Reintentando (intento ${c.retries})…`,
-  }[c.status];
+  const noDevice = c.status === "error" && c.kind === "no_device";
+  $("capture").className = `capture ${c.status}`;
+  $("capture").textContent = noDevice
+    ? "Sin salida de audio en Windows: esperando a que aparezca una…"
+    : {
+        ok: `Capturando: ${c.device}`,
+        no_signal: `Sin señal de audio${c.device ? ` en ${c.device}` : ""}. ¿Está sonando algo en la PC?`,
+        error: `Error de captura: ${c.error}. Reintentando (intento ${c.retries})…`,
+      }[c.status];
+  $("no-audio").classList.toggle("hidden", !noDevice);
+  if (noDevice && c.help_url?.startsWith("https://")) $("cable-link").href = c.help_url;
+  renderOutputs(c);
 
   $("pin").textContent = s.pin;
   $("url").value = s.url;
@@ -200,6 +240,23 @@ function render(s) {
     row.insertCell().append(btn);
   }
 }
+
+// ---------------- salida de audio a capturar (solo visible si hay más de una)
+let outputKey = "";
+function renderOutputs(c) {
+  const select = $("output");
+  // Con una sola salida no hay nada que elegir. Si la salida preferida desaparece (p. ej. unos
+  // audífonos USB), la preferencia se conserva en silencio por si vuelve a conectarse.
+  const choosable = c.outputs.length >= 2;
+  select.classList.toggle("hidden", !choosable);
+  if (!choosable) return;
+  const key = JSON.stringify([c.outputs, c.preferred]);
+  if (key === outputKey || document.activeElement === select) return;   // no rehacer mientras se elige
+  outputKey = key;
+  select.replaceChildren(new Option("Salida predeterminada de Windows", "auto", false, !c.preferred));
+  for (const o of c.outputs) select.add(new Option(o.name, o.id, false, o.id === c.preferred));
+}
+$("output").onchange = (e) => api("/api/output", "POST", { id: e.target.value }).then(refresh).catch(refresh);
 
 // ---------------- red: elegir la IP que verán los oyentes
 let ipKey = "";
